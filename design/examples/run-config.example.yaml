@@ -1,0 +1,59 @@
+# Per-run configuration — STRAW-MAN example.
+# Declares the resource set for ONE run. A tester picks/edits one of these;
+# the wrapper reads it, prompts for the referenced credentials, starts the
+# broker, and launches the agent pointed at this config.
+#
+# Secrets NEVER appear here. `credential_ref` is a key into the keyring.
+
+run:
+  id: run-2026-07-01-alpha          # optional; generated if omitted
+  mode: interactive                 # interactive | unattended
+  defaults:
+    max_sessions_per_host: 4
+
+hosts:
+  # ── Windows Server 2012 R2 device-under-test controller ──────────────
+  - name: win-dut-1
+    kind: windows
+    address: 10.0.12.34
+    transport: winrm                # pywinrm / evil-winrm-py style
+    port: 5985
+    credential_ref: win-dut-1       # -> keyring, NOT the secret
+    options:
+      script_dir: 'C:\agent\scripts'
+      allowed_scripts:              # allowlist: only these may be run
+        - collect_telemetry.py
+        - reset_link.py
+      exe:                          # the team-built CLI
+        name: devctl
+        path: 'C:\team\bin\devctl.exe'
+
+  # ── CentOS 7 network-utility host ────────────────────────────────────
+  - name: perf-centos-1
+    kind: centos
+    address: 10.0.12.50
+    transport: ssh
+    port: 22
+    credential_ref: perf-centos-1
+
+  # ── A hardware device with a command interface ───────────────────────
+  - name: dut-device-A
+    kind: device
+    address: 10.0.12.100
+    transport: device-cli           # however the command interface is reached
+    credential_ref: dut-device-A
+    catalog:
+      profile: acme-model-x         # which catalog/profile governs this device
+      version: "3.2"
+      # Per-run policy overrides (precedence: these beat the catalog).
+      # Especially important for `mode: unattended`, where `confirm` -> deny
+      # unless the command is preauthorized here.
+      preauthorize:                 # `confirm` becomes `allow` for these
+        - restart_interface
+      deny_extra:                   # force-deny on top of the catalog
+        - factory_reset
+
+# Where to load device catalogs from (files today; a service later).
+catalog_sources:
+  - profile: acme-model-x
+    path: ../catalogs/acme-model-x.catalog.example.yaml

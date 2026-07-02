@@ -1,0 +1,72 @@
+# Device command catalog — STRAW-MAN example.
+# One catalog per device *profile* (a model/firmware family). This is the
+# durable artifact that governs the agent: it wraps your existing command DB
+# + human classifications + classifier output.
+#
+# Layer 0 reads this as DATA (list/search/describe + the `classification`
+# field). The BROKER turns `classification` + run-config overrides + run mode
+# into an allow/confirm/deny decision. Layer 0 itself enforces nothing.
+#
+# It is expected to be INCOMPLETE: thousands of commands, only partly curated.
+# `defaults.unknown` covers everything not listed or classified `unknown`.
+
+profile: acme-model-x
+version: "3.2"
+
+source:                            # provenance for the whole catalog
+  db: command-db
+  classifier: claude-cmd-clf-v1
+  generated_at: 2026-06-20
+
+defaults:
+  # Posture for a command that is absent OR classified `unknown`.
+  # Straw-man default = confirm (safe-ish, but not a hard wall).
+  unknown: confirm                 # allow | confirm | deny
+  # Optional: if a classifier verdict is below this confidence, treat as unknown.
+  min_classifier_confidence: 0.75
+
+commands:
+  - name: show_status
+    summary: Report device link + health status
+    classification: allow
+    provenance: human              # human | classifier
+    attributes: { category: query, mutates: false }
+    args: []
+
+  - name: get_tx_power
+    summary: Read current transmit power (dBm)
+    classification: allow
+    provenance: classifier
+    confidence: 0.94
+    attributes: { category: query, mutates: false }
+    args: []
+
+  - name: set_tx_power
+    summary: Set transmit power (dBm)
+    classification: confirm
+    provenance: classifier
+    confidence: 0.82
+    attributes: { category: config, mutates: true }
+    args:
+      - name: dbm
+        type: int
+        required: true
+        min: 0
+        max: 30
+
+  - name: restart_interface
+    summary: Bounce a network interface
+    classification: confirm
+    provenance: human
+    attributes: { category: config, mutates: true, disruptive: true }
+    args:
+      - name: iface
+        type: string
+        required: true
+
+  - name: factory_reset
+    summary: Erase configuration and reboot
+    classification: deny
+    provenance: human
+    attributes: { category: destructive, mutates: true }
+    args: []
