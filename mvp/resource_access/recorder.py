@@ -1,6 +1,6 @@
 """Turns an agent session into a runnable deterministic script.
 
-Every tool the agent calls is appended here as the equivalent Layer-0 call.
+Every tool the agent calls is appended here as the equivalent access-layer call.
 When the session ends you have a standalone .py that reproduces the same
 actions with NO agent involved — the "AI scaffolds it, then hands off" bridge.
 """

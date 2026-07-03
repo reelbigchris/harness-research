@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin MCP adapter (Layer 2a spike) — gives Claude Code a way to drive the
+"""Thin MCP adapter (spike) — gives Claude Code a way to drive the
 Windows VM and the CentOS VM, and records every action into a runnable
 deterministic script.
 

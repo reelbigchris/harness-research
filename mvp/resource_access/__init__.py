@@ -1,4 +1,4 @@
-"""Layer 0 (spike) — raw resource-access capability. Policy-free by design.
+"""Access layer (spike) — raw resource-access capability. Policy-free by design.
 
 This is the durable core: deterministic scripts import it directly; the MCP
 adapter wraps it for the agent. See ../../GROUND_TRUTH.md and ../../design/.

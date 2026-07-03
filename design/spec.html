@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandboxed Agent + Resource-Access Layer — Design Spec</title>
+<style>
+  :root{
+    --bg:#fbfaf7; --ink:#1c1b19; --muted:#6b675f; --line:#e2ddd3;
+    --accent:#7a4b2b; --accent2:#2b5c7a; --ok:#2f6b3a; --warn:#8a5a00; --deny:#8a2f2f;
+    --code-bg:#f2efe8; --card:#fffdf9;
+    --agent:#eaf1f6; --agentl:#2b5c7a; --broker:#f4ece2; --brokerl:#7a4b2b;
+    --l0:#eef1ea; --l0l:#2f6b3a;
+    --maxw:900px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 22px 120px}
+  header.top{padding:44px 0 18px;border-bottom:2px solid var(--line);margin-bottom:8px}
+  header.top h1{font-size:28px;margin:0 0 8px;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:15px;max-width:640px}
+  .pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:20px;
+    background:var(--code-bg);color:var(--accent);border:1px solid var(--line);vertical-align:middle}
+  nav.toc{position:sticky;top:0;background:linear-gradient(var(--bg),var(--bg) 78%,rgba(251,250,247,0));
+    padding:14px 0 10px;margin:0 0 8px;z-index:5;border-bottom:1px solid var(--line);font-size:13.5px}
+  nav.toc a{color:var(--accent2);text-decoration:none;margin-right:14px;white-space:nowrap;display:inline-block}
+  nav.toc a:hover{text-decoration:underline}
+  h2{font-size:21px;margin:44px 0 6px;padding-top:10px;letter-spacing:-.01em}
+  h2 .n{color:var(--muted);font-weight:600;font-size:15px;margin-right:8px}
+  h3{font-size:16px;margin:26px 0 4px}
+  p{margin:10px 0}
+  .lede{color:var(--muted);font-size:15px;margin-top:2px}
+  code{background:var(--code-bg);padding:1px 5px;border-radius:4px;font-size:13.5px;
+    font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace}
+  pre{background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:14px 16px;
+    overflow:auto;font-size:13px;line-height:1.5;
+    font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace}
+  pre code{background:none;padding:0}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+  th{background:var(--code-bg);font-weight:600}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:16px 0}
+  .callout{border-left:4px solid var(--accent);background:var(--card);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0}
+  .callout.warn{border-color:var(--warn)}
+  .callout.key{border-color:var(--accent2);background:#f4f8fb}
+  .callout h4{margin:0 0 4px;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+  .tag{font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;vertical-align:middle}
+  .t-new{background:#e7f2ea;color:var(--ok)}
+  .t-dec{background:#eef;color:#3a3a8a}
+  .t-open{background:#fdf0dd;color:var(--warn)}
+  .allow{color:var(--ok);font-weight:600}
+  .confirm{color:var(--warn);font-weight:600}
+  .deny{color:var(--deny);font-weight:600}
+  ul.checks{list-style:none;padding-left:0}
+  ul.checks li{padding:6px 0 6px 26px;position:relative;border-bottom:1px dotted var(--line)}
+  ul.checks li::before{content:"☐";position:absolute;left:0;top:5px;color:var(--accent)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:680px){.grid2{grid-template-columns:1fr}}
+  figure{margin:20px 0;text-align:center}
+  figcaption{color:var(--muted);font-size:13px;margin-top:8px}
+  .foot{margin-top:60px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+  svg{max-width:100%;height:auto}
+  a.src{color:var(--accent2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <h1>Sandboxed Agent + Resource-Access Layer</h1>
+  <div class="sub">
+    <span class="pill">STRAW-MAN FOR REVIEW</span>
+    A consolidated design spec: goals, threat model, the layering, the CLI workflow, and the
+    open decisions. Governed by <a class="src" href="../GROUND_TRUTH.md">GROUND_TRUTH.md</a>;
+    interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a>. Last synced 2026-07-02.
+  </div>
+</header>
+
+<nav class="toc">
+  <a href="#purpose">1 Purpose</a>
+  <a href="#goals">2 Goals</a>
+  <a href="#threat">3 Threat model</a>
+  <a href="#boundaries">4 Two boundaries</a>
+  <a href="#layers">5 Layers</a>
+  <a href="#cli">6 CLI surface</a>
+  <a href="#flow">7 Workflow</a>
+  <a href="#runscript">8 run-script ★</a>
+  <a href="#inventory">9 Inventory</a>
+  <a href="#devices">10 Resources &amp; policy</a>
+  <a href="#decisions">11 Open decisions</a>
+  <a href="#build">12 Build order</a>
+</nav>
+
+<!-- 1 -->
+<h2 id="purpose"><span class="n">1</span>Purpose &amp; what this document is for</h2>
+<p class="lede">Think through the problem end-to-end so the details are clear before implementation
+resumes on the work systems.</p>
+<p><strong>The problem:</strong> a <strong>lab environment</strong> of heterogeneous, unevenly-precious resources —
+VMs of various OSes, irreplaceable <strong>hardware</strong>, <strong>test equipment</strong> (signal generators,
+scopes, power supplies), network gear — and a way to let AI agents interact with all of it
+<em>safely</em> <strong>and</strong> <em>at all</em>. "At all" is half the problem: much lab pain is just <strong>auth</strong>
+(VISA strings, GPIB/LXI addresses, instrument logins, keychain messes). The answer is one
+<strong>resource-access layer</strong> that confines the agent and exposes clean, authenticated interfaces to
+every resource kind — extensible via an open <strong>driver registry</strong> (§10). It serves two consumers
+with the <em>same</em> interfaces:</p>
+<div class="grid2">
+  <div class="card"><strong>The agent</strong> — development &amp; exploratory testing. Confined. Discovers
+  the automation.</div>
+  <div class="card"><strong>Deterministic scripts</strong> — automated component testing. No AI. The
+  endpoint the agent is scaffolding toward.</div>
+</div>
+<p>The agent is scaffolding used to <em>discover</em> automation; the deliverable is a script that runs
+against an arbitrary inventory with no AI in the loop.</p>
+<div class="callout">
+  <h4>The presenting case, not the scope</h4>
+  What kicked this off — an agent driving a Windows Server 2012 R2 VM (WinRM), a CentOS 7 VM
+  (ssh/<code>iperf</code>), and hardware devices through them — is now the <strong>first concrete instance</strong>,
+  not the shape of the problem. The architecture leads with the general lab; Windows is one resource
+  kind among many.
+</div>
+
+<!-- 2 -->
+<h2 id="goals"><span class="n">2</span>Goals &amp; non-goals</h2>
+<div class="grid2">
+<div class="card">
+  <h3 style="margin-top:0">Goals</h3>
+  <ul>
+    <li>Protect the precious, hard-to-recover resources (hardware, test equipment, live DUTs) from harm — direct or indirect.</li>
+    <li>Two goods: <strong>uniform authenticated access</strong> ("at all") <em>and</em> <strong>safety curation</strong> (the allowlist) — somewhat independent.</li>
+    <li><strong>Extensible to new resource kinds</strong> via a driver registry — complexity added only when we choose to.</li>
+    <li>One infrastructure for the agent <em>and</em> deterministic scripts — don't build it twice.</li>
+    <li>Usable by the whole team, including testers with little dev experience.</li>
+    <li>A clear path from agent-assisted exploration → durable deterministic scripts.</li>
+    <li>Keep doors open to a future hosted service — but don't design it yet.</li>
+  </ul>
+</div>
+<div class="card">
+  <h3 style="margin-top:0">Non-goals (for now)</h3>
+  <ul>
+    <li>Prompt-injection defense — acknowledged real, not the driver.</li>
+    <li>Audit trail — not required.</li>
+    <li>Hosted-service design — explicitly deferred.</li>
+    <li>Untrusted model vendor — out of scope.</li>
+  </ul>
+</div>
+</div>
+
+<!-- 3 -->
+<h2 id="threat"><span class="n">3</span>Threat model</h2>
+<table>
+  <tr><th>Primary asset</th><td>The <strong>irreplaceable / hard-to-recover</strong> resources (hardware, test equipment, live DUTs), often reached <em>through</em> the VMs and software the agent touches.</td></tr>
+  <tr><th>Primary threat</th><td>The agent making a destructive mistake against a precious resource — directly or via a VM/software.</td></tr>
+  <tr><th>Secondary</th><td>Network-config changes; data loss.</td></tr>
+  <tr><th>Out of scope</th><td>Prompt injection; untrusted vendor; compliance/audit.</td></tr>
+  <tr><th>Recoverability</th><td>The <strong>primary capability dial</strong> — how recoverable a resource is sets how much raw capability to expose. See §10.</td></tr>
+</table>
+<div class="callout key">
+  <h4>The social requirement</h4>
+  Assurances must be <strong>structural</strong> ("the packets have nowhere to go"), not <strong>advisory</strong>
+  ("we told it not to"). Every safety claim in this doc should reduce to a thing the agent
+  <em>physically cannot reach</em> — not a rule we hope it follows. This is the test a skeptical team
+  lead will apply, and it's the reason <a href="#runscript">§8</a> exists.
+</div>
+
+<!-- 4 -->
+<h2 id="boundaries"><span class="n">4</span>Two boundaries, doing different jobs</h2>
+<p>The single most important idea. There are two walls and they protect different things — do not
+conflate them.</p>
+<div class="grid2">
+<div class="card">
+  <h3 style="margin-top:0">① OS sandbox <span class="tag t-dec">host hygiene</span></h3>
+  <p>bubblewrap / nsjail. Protects the <strong>host</strong>: filesystem limited to the project dir,
+  network egress restricted. <strong>Does not, by itself, protect the devices.</strong> Sell it as
+  defense-in-depth, never as device protection.</p>
+</div>
+<div class="card">
+  <h3 style="margin-top:0">② Operation allowlist <span class="tag t-dec">device protection</span></h3>
+  <p>The broker / policy layer. This is the wall that actually protects the devices. The agent may
+  invoke <strong>only enumerated operations</strong>, and it never holds creds or has a network route to a
+  VM/device.</p>
+</div>
+</div>
+<div class="callout">
+  <h4>The invariant that makes ② real</h4>
+  The allowlist only counts if it <strong>cannot be bypassed.</strong> The agent must <strong>never hold
+  credentials</strong> and must have <strong>no network reachability</strong> to the VMs/devices. Then it doesn't
+  matter what tools the agent has (even Bash) — there is <em>no route</em> to a device except through the
+  broker's enumerated operations.
+</div>
+
+<!-- 5 -->
+<h2 id="layers"><span class="n">5</span>Layering &amp; topology</h2>
+<p>Trust is expressed by <strong>which door you use.</strong> The agent gets the guarded door only; that is
+enforced by the network namespace, not by a config flag.</p>
+
+<figure>
+<svg viewBox="0 0 760 430" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+  <!-- sandbox boundary -->
+  <rect x="18" y="18" width="360" height="394" rx="14" fill="none" stroke="#2b5c7a" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="30" y="40" font-size="12" fill="#2b5c7a" font-weight="700">OS SANDBOX · private network namespace</text>
+
+  <!-- agent -->
+  <rect x="42" y="56" width="150" height="70" rx="10" fill="#eaf1f6" stroke="#2b5c7a"/>
+  <text x="117" y="86" font-size="13" text-anchor="middle" font-weight="700" fill="#1c1b19">Claude Code</text>
+  <text x="117" y="104" font-size="11" text-anchor="middle" fill="#6b675f">agent (auto mode)</text>
+
+  <!-- MCP adapter -->
+  <rect x="42" y="150" width="150" height="52" rx="10" fill="#fff" stroke="#2b5c7a"/>
+  <text x="117" y="172" font-size="12" text-anchor="middle" font-weight="700">MCP adapter</text>
+  <text x="117" y="188" font-size="10.5" text-anchor="middle" fill="#6b675f">thin adapter</text>
+
+  <!-- agent-mode run-script -->
+  <rect x="214" y="150" width="150" height="52" rx="10" fill="#fff" stroke="#2b5c7a"/>
+  <text x="289" y="169" font-size="12" text-anchor="middle" font-weight="700">run-script</text>
+  <text x="289" y="185" font-size="10.5" text-anchor="middle" fill="#6b675f">agent mode = broker client</text>
+
+  <text x="42" y="238" font-size="11" fill="#6b675f">Only reachable from inside:</text>
+  <text x="42" y="256" font-size="11" fill="#6b675f">→ broker (localhost)  → ghostunnel</text>
+
+  <!-- ghostunnel -->
+  <rect x="42" y="278" width="150" height="48" rx="10" fill="#eaf1f6" stroke="#2b5c7a"/>
+  <text x="117" y="298" font-size="12" text-anchor="middle" font-weight="700">ghostunnel</text>
+  <text x="117" y="314" font-size="10.5" text-anchor="middle" fill="#6b675f">mTLS → corp LLM</text>
+
+  <!-- broker boundary (outside) -->
+  <rect x="410" y="18" width="332" height="394" rx="14" fill="none" stroke="#7a4b2b" stroke-width="2"/>
+  <text x="422" y="40" font-size="12" fill="#7a4b2b" font-weight="700">HOST (outside sandbox)</text>
+
+  <!-- broker -->
+  <rect x="436" y="56" width="280" height="86" rx="10" fill="#f4ece2" stroke="#7a4b2b"/>
+  <text x="576" y="82" font-size="13" text-anchor="middle" font-weight="700">BROKER</text>
+  <text x="576" y="100" font-size="11" text-anchor="middle" fill="#6b675f">holds creds · owns connections</text>
+  <text x="576" y="116" font-size="11" text-anchor="middle" fill="#6b675f"><tspan font-weight="700" fill="#7a4b2b">POLICY ENGINE</tspan> · the enforcement point</text>
+  <text x="576" y="132" font-size="11" text-anchor="middle" fill="#6b675f">HTTP + JSON</text>
+
+  <!-- layer 0 -->
+  <rect x="436" y="160" width="280" height="66" rx="10" fill="#eef1ea" stroke="#2f6b3a"/>
+  <text x="576" y="185" font-size="12" text-anchor="middle" font-weight="700">ACCESS LAYER</text>
+  <text x="576" y="202" font-size="10.5" text-anchor="middle" fill="#6b675f">sessions · drivers · catalog data</text>
+  <text x="576" y="217" font-size="10.5" text-anchor="middle" fill="#6b675f">raw capability · NO policy</text>
+
+  <!-- keyring -->
+  <rect x="436" y="244" width="132" height="44" rx="8" fill="#fff" stroke="#7a4b2b"/>
+  <text x="502" y="264" font-size="11" text-anchor="middle" font-weight="700">keyring</text>
+  <text x="502" y="279" font-size="10" text-anchor="middle" fill="#6b675f">creds (@u persistent)</text>
+
+  <!-- trusted script -->
+  <rect x="584" y="244" width="132" height="44" rx="8" fill="#eef1ea" stroke="#2f6b3a"/>
+  <text x="650" y="261" font-size="11" text-anchor="middle" font-weight="700">trusted run-script</text>
+  <text x="650" y="276" font-size="9.5" text-anchor="middle" fill="#6b675f">access-layer door · vetted</text>
+
+  <!-- resources -->
+  <rect x="436" y="322" width="88" height="70" rx="8" fill="#fff" stroke="#8a2f2f"/>
+  <text x="480" y="352" font-size="11" text-anchor="middle" font-weight="700">Windows</text>
+  <text x="480" y="368" font-size="10" text-anchor="middle" fill="#6b675f">WinRM</text>
+  <rect x="532" y="322" width="88" height="70" rx="8" fill="#fff" stroke="#8a2f2f"/>
+  <text x="576" y="352" font-size="11" text-anchor="middle" font-weight="700">CentOS</text>
+  <text x="576" y="368" font-size="10" text-anchor="middle" fill="#6b675f">ssh · iperf</text>
+  <rect x="628" y="322" width="88" height="70" rx="8" fill="#fdeaea" stroke="#8a2f2f"/>
+  <text x="672" y="348" font-size="11" text-anchor="middle" font-weight="700">DEVICES</text>
+  <text x="672" y="364" font-size="9.5" text-anchor="middle" fill="#8a2f2f">protected</text>
+  <text x="672" y="378" font-size="9.5" text-anchor="middle" fill="#8a2f2f">asset</text>
+
+  <!-- arrows -->
+  <defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto">
+    <path d="M0,0 L8,4 L0,8 z" fill="#7a4b2b"/></marker>
+    <marker id="b" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto">
+    <path d="M0,0 L8,4 L0,8 z" fill="#2b5c7a"/></marker></defs>
+  <line x1="117" y1="126" x2="117" y2="148" stroke="#2b5c7a" stroke-width="1.5" marker-end="url(#b)"/>
+  <line x1="289" y1="126" x2="289" y2="148" stroke="#2b5c7a" stroke-width="1.5" marker-end="url(#b)"/>
+  <path d="M192 176 H404 Q412 176 418 150 L432 108" fill="none" stroke="#7a4b2b" stroke-width="1.6" marker-end="url(#a)"/>
+  <path d="M364 176 H404 Q414 176 420 140 L432 112" fill="none" stroke="#7a4b2b" stroke-width="1.6" marker-end="url(#a)"/>
+  <line x1="576" y1="142" x2="576" y2="158" stroke="#2f6b3a" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="502" y1="226" x2="502" y2="242" stroke="#7a4b2b" stroke-width="1.2" marker-end="url(#a)"/>
+  <line x1="650" y1="288" x2="620" y2="322" stroke="#2f6b3a" stroke-width="1.4" marker-end="url(#a)"/>
+  <line x1="540" y1="226" x2="500" y2="320" stroke="#8a2f2f" stroke-width="1.3" marker-end="url(#a)"/>
+</svg>
+<figcaption>The agent's world (left) can reach exactly two things: the broker and ghostunnel.
+Creds, connections, and the only route to a device all live outside the sandbox, behind the policy engine.
+The vetted-script door (access layer, bottom right) exists only <em>outside</em> the sandbox.</figcaption>
+</figure>
+
+<table>
+  <tr><th>Component</th><th>What</th><th>Policy?</th></tr>
+  <tr><td><strong>Access layer</strong> · <code>resource_access</code></td><td>Raw capability: sessions, credential injection, per-device drivers, command-catalog data. Python, pip-installable.</td><td>None — can do anything.</td></tr>
+  <tr><td><strong>Broker</strong></td><td>Access layer + policy engine + auth + HTTP/JSON + session lifecycle. Runs <em>outside</em> the sandbox.</td><td class="allow">THE enforcement point.</td></tr>
+  <tr><td><strong>MCP adapter</strong></td><td>Thin. Exposes the small fixed tool surface to Claude Code.</td><td>Inherited from broker.</td></tr>
+  <tr><td><strong>Scripts</strong></td><td>User code. Trusted → access layer direct (bypass), or broker API.</td><td class="confirm">By which door — see §8.</td></tr>
+</table>
+
+<!-- 6 -->
+<h2 id="cli"><span class="n">6</span>The CLI surface</h2>
+<p class="lede">One tool, a few subcommands, all driven by an inventory file. This is the human's whole
+interface to the system.</p>
+<table>
+  <tr><th>Subcommand</th><th>Does</th><th>Reads</th><th>Status</th></tr>
+  <tr>
+    <td><code>store-creds</code></td>
+    <td>Prompts for and stores the passwords/keys for every resource in the inventory, into the keyring. Only for refs not already present.</td>
+    <td>inventory</td><td><span class="tag t-dec">maps to <code>prompt_and_store</code></span></td>
+  </tr>
+  <tr>
+    <td><code>verify-auth</code></td>
+    <td>Opens a session to each resource and confirms creds work. Devices: a <strong>read-only</strong> probe (e.g. <code>list_commands</code>). Fail fast, before launching the agent.</td>
+    <td>inventory + keyring</td><td><span class="tag t-new">NEW</span></td>
+  </tr>
+  <tr>
+    <td><code>launch-agent</code></td>
+    <td>Starts the broker (with this inventory + creds), brings up the sandbox (netns → broker + ghostunnel only), launches Claude Code with the MCP adapter pointed at the broker.</td>
+    <td>inventory + keyring</td><td><span class="tag t-dec">the "wrapper"</span></td>
+  </tr>
+  <tr>
+    <td><code>run-script</code></td>
+    <td>Runs a script with resource access from the inventory. Two modes / two doors — the crux, see §8.</td>
+    <td>inventory (+ keyring / broker)</td><td><span class="tag t-open">UNBAKED — §8</span></td>
+  </tr>
+</table>
+<div class="callout">
+  <h4>Naming decision to lock</h4>
+  "Inventory" (Ansible-flavored, testers get it) vs. "run-config" (current code). Overlapping words for
+  one artifact. <strong>Recommendation:</strong> keep <code>RunConfig</code> in code; let the CLI say
+  "inventory" in help text — or rename wholesale. Don't let both float.
+</div>
+
+<!-- 7 -->
+<h2 id="flow"><span class="n">7</span>End-to-end workflow</h2>
+<figure>
+<svg viewBox="0 0 720 168" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+  <defs><marker id="c" markerWidth="10" markerHeight="10" refX="7" refY="4" orient="auto">
+    <path d="M0,0 L8,4 L0,8 z" fill="#6b675f"/></marker></defs>
+  <g font-size="12" text-anchor="middle">
+    <rect x="10" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
+    <text x="70" y="42" font-weight="700">write</text><text x="70" y="58" fill="#6b675f">inventory.yaml</text>
+    <rect x="152" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
+    <text x="212" y="42" font-weight="700">store-creds</text><text x="212" y="58" fill="#6b675f">→ keyring</text>
+    <rect x="294" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
+    <text x="354" y="42" font-weight="700">verify-auth</text><text x="354" y="58" fill="#6b675f">preflight</text>
+    <rect x="436" y="20" width="120" height="52" rx="9" fill="#eaf1f6" stroke="#2b5c7a"/>
+    <text x="496" y="42" font-weight="700">launch-agent</text><text x="496" y="58" fill="#6b675f">explore + build</text>
+    <rect x="578" y="20" width="130" height="52" rx="9" fill="#eef1ea" stroke="#2f6b3a"/>
+    <text x="643" y="42" font-weight="700">run-script</text><text x="643" y="58" fill="#6b675f">the deliverable</text>
+    <line x1="130" y1="46" x2="150" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
+    <line x1="272" y1="46" x2="292" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
+    <line x1="414" y1="46" x2="434" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
+    <line x1="556" y1="46" x2="576" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
+  </g>
+  <g font-size="11" fill="#6b675f">
+    <text x="496" y="108" text-anchor="middle">inside launch-agent, the agent uses run-script (broker-backed)</text>
+    <text x="496" y="124" text-anchor="middle">to iterate on the very script that gets handed off →</text>
+    <path d="M496 128 C 560 150, 620 120, 643 78" fill="none" stroke="#2f6b3a" stroke-dasharray="4 3" marker-end="url(#c)"/>
+  </g>
+</svg>
+<figcaption>Author once, run against arbitrary inventories forever. The agent develops the script
+in the <em>same</em> broker-gated environment the final <code>run-script</code> provides — so "works in dev"
+means "works headless."</figcaption>
+</figure>
+<p><strong>Typical task:</strong> write an inventory → <code>store-creds</code> → <code>verify-auth</code> →
+<code>launch-agent</code> → with the agent's help, build a script that does the job using the available
+resources → hand off <code>run-script &lt;inventory&gt; &lt;script&gt;</code> as a reusable, AI-free component test.</p>
+
+<!-- 8 -->
+<h2 id="runscript"><span class="n">8</span>run-script — the resolution ★</h2>
+<p class="lede">This is the piece that wasn't baked. Getting it right is what keeps the whole safety
+story structural.</p>
+
+<div class="callout warn">
+  <h4>The trap</h4>
+  Deterministic scripts are "trusted," so the instinct is to let them import the access layer and bypass
+  the broker. But the <strong>agent develops a script and runs it via run-script.</strong> If that path is access-layer
+  direct, the agent can write <code>run_command(device, "factory_reset")</code> into a script, call
+  run-script, and <strong>walk straight around the policy engine.</strong> The sandbox becomes theater.
+</div>
+
+<p>So <code>run-script</code> is not one thing. It is <strong>two doors, and the agent is structurally confined
+to the guarded one:</strong></p>
+
+<div class="grid2">
+<div class="card">
+  <h3 style="margin-top:0">Agent-mode <span class="tag t-dec">inside sandbox</span></h3>
+  <p>A <strong>thin broker client.</strong> Every resource call is policy-gated, exactly like the agent's MCP
+  tools. Confinement is structural: inside the netns the <em>only</em> reachable resource endpoint is the
+  broker — an in-sandbox script <strong>physically cannot</strong> reach the access layer or a device. No flag to
+  forget.</p>
+</div>
+<div class="card">
+  <h3 style="margin-top:0">Trusted-mode <span class="tag t-dec">outside sandbox</span></h3>
+  <p>Human / CI runs a vetted script. May take the access-layer direct door, or still go through the broker
+  in <code>unattended</code> mode with <code>preauthorize</code>. The agent never has access to this door
+  because it never runs outside the sandbox.</p>
+</div>
+</div>
+
+<div class="callout key">
+  <h4>The missing idea: inject the handle, don't let the script import it</h4>
+  A script is written against <strong>one <code>resources</code> handle that run-script injects</strong> — not
+  against imports the script chooses. run-script supplies the implementation: broker-backed for the
+  agent, access-layer-backed (or broker-backed) for the trusted runner. <strong>Same script text, different door,
+  decided by how it was launched.</strong> That is what makes a script the agent wrote portable to
+  <code>run-script &lt;inventory&gt; &lt;script&gt;</code> later — and what stops the agent from
+  <code>import</code>-ing its way out.
+</div>
+
+<pre><code># The script the agent writes — identical in both doors.
+# It never imports a driver or the broker; it receives `resources`.
+def main(resources):
+    win  = resources.host("win-dut-1")
+    dev  = resources.host("dut-device-A")
+
+    win.run_script("collect_telemetry.py")
+    dev.run_command("restart_interface", iface="eth0")   # policy-gated
+
+#  agent   :  run-script (broker client)   -> confirm prompts the human
+#  headless:  run-script &lt;inv&gt; script.py    -> confirm = deny unless preauthorized
+#  trusted :  run-script --trusted ...      -> access-layer direct, policy bypassed
+</code></pre>
+
+<p>Two things fall out for free:</p>
+<ul>
+  <li><strong>Same policy in dev and prod.</strong> The agent's dev loop hits the exact allow/confirm/deny it
+  will hit headless. "Works in dev" ⇒ "works unattended with the right <code>preauthorize</code>."</li>
+  <li><strong>The agent can verify its own work</strong> — it runs the script it is authoring through this same
+  gated path and checks it meets the objective, before handing it off.</li>
+</ul>
+
+<div class="callout key">
+  <h4>The deliverable is an authored script, not a recording</h4>
+  Auto-recording the agent's calls into a runnable script is worth keeping — as an <strong>audit trail</strong>
+  of what actually executed (and, if useful, a rough sketch to refactor from). But it is <em>not</em> the
+  output. A transcript replays exploration, dead-ends, and retries; a component test is
+  <strong>intentional</strong>: setup, the operations that matter, assertions, teardown, parameterized over the
+  inventory. So the agent's job is to <strong>author a polished script against the resource-layer SDK</strong>
+  that meets the objective — and run it through the gated path (above) to prove it.
+  <em>Recording = provenance; authorship = deliverable.</em> This raises the bar on the SDK: the injected
+  <code>resources</code> handle is a <strong>public authoring surface</strong>, not an internal detail — it has to
+  be pleasant to write real scripts against.
+</div>
+
+<div class="callout">
+  <h4>Open sub-question: who answers <span class="confirm">confirm</span> in a script?</h4>
+  Interactive dev → the agent surfaces the prompt to the human. Headless → <code>confirm</code> becomes
+  <strong>deny</strong> unless the inventory's <code>preauthorize</code> lists that command. This is already the
+  tri-state model (§10) — run-script just inherits it. Nothing new to invent; confirm this is the intended UX.
+</div>
+
+<!-- 9 -->
+<h2 id="inventory"><span class="n">9</span>The inventory file</h2>
+<p>Declares <em>this run's</em> resource set — which VMs/devices, connection params, session limits,
+per-run policy overrides. Per run, not global: people run against different sets. Secrets never appear;
+<code>credential_ref</code> is a key into the keyring. Testers <em>pick</em> one; they don't author from scratch.
+Full example: <a class="src" href="examples/run-config.example.yaml">run-config.example.yaml</a>.</p>
+<pre><code>run:
+  mode: interactive          # interactive | unattended
+hosts:
+  - name: win-dut-1
+    kind: windows                    # resolved against the driver registry
+    address: 10.0.12.34
+    transport: winrm
+    credential_ref: win-dut-1        # -> keyring, NOT the secret
+    recoverability: snapshot         # the capability dial -> lean permissive
+    options:
+      allowed_scripts: [collect_telemetry.py, reset_link.py]
+  - name: dut-device-A
+    kind: device
+    recoverability: precious         # -> curated catalog only, default-deny
+    catalog:
+      profile: acme-model-x
+      preauthorize: [restart_interface]   # confirm -> allow (esp. unattended)
+      deny_extra:   [factory_reset]        # force-deny on top of catalog</code></pre>
+
+<div class="callout warn">
+  <h4>Gotcha: keyring must persist across CLI invocations</h4>
+  <code>store-creds</code> and <code>launch-agent</code> are separate runs, maybe separate shells. A
+  <code>keyctl</code> <em>session</em> keyring won't survive that. Use the <strong>user/persistent keyring
+  (<code>@u</code>)</strong>, or the broker won't see what store-creds wrote.
+</div>
+
+<!-- 10 -->
+<h2 id="devices"><span class="n">10</span>Resources, drivers &amp; policy</h2>
+<p class="lede">Resources are heterogeneous; each kind is a driver in an open registry. Two broad shapes,
+and one dial that decides how much capability to hand over.</p>
+
+<div class="grid2">
+<div class="card">
+  <h3 style="margin-top:0">Arbitrary-shell hosts <span class="tag t-open">the hard case</span></h3>
+  <p>VMs — Windows/WinRM, Linux/ssh. Powerful and general, but "run any command" <strong>resists
+  curation</strong>. Usually recoverable (snapshot) → lean permissive.</p>
+</div>
+<div class="card">
+  <h3 style="margin-top:0">Command surfaces <span class="tag t-new">the general case</span></h3>
+  <p>Hardware devices <em>and</em> test equipment (SCPI/VISA). A finite, non-composable command set →
+  fits the search-invoke + catalog model below. The well-behaved shape; the shell host is the outlier.</p>
+</div>
+</div>
+
+<div class="callout key">
+  <h4>Open driver registry, not a closed enum</h4>
+  A resource's <code>kind</code> resolves against a <strong>driver registry</strong>: adding a kind (test
+  equipment, network gear, another instrument) means <em>registering a driver</em>, not editing the core.
+  Complexity is opt-in — grow the registry as you're willing to.
+</div>
+
+<div class="callout">
+  <h4>Recoverability is the primary capability dial</h4>
+  How much <em>raw</em> capability to expose is set per-resource by how recoverable it is — this is the
+  principled answer to "do whatever" vs. "curated safe set":
+  <ul style="margin:6px 0 0">
+    <li><strong>snapshot-restorable</strong> → <span class="allow">permissive</span> (a shell is fine; roll back on a mistake) — where "the libraries allow anything" is actually <em>safe</em>;</li>
+    <li><strong>rebuildable</strong> → <span class="confirm">confirm</span> on mutation;</li>
+    <li><strong>precious / irreplaceable</strong> → <span class="deny">curated catalog only</span>, default-deny on unknown.</li>
+  </ul>
+  Secondary dials: <strong>curation maturity</strong> (unknown → confirm early, earns <span class="allow">allow</span>
+  as the catalog matures — the agent helps by proposing classifications humans ratify) and
+  <strong>read-vs-mutate</strong> (discovery is safe by construction, always).
+</div>
+
+<h3>Command model (devices &amp; instruments)</h3>
+<p>A command surface exposes <strong>thousands</strong> of commands that <strong>vary per unit</strong>. So: no one-tool-per-command.
+A fixed, small, data-driven surface — <strong>search + invoke:</strong></p>
+<table>
+  <tr><th>Tool</th><th>Gated?</th></tr>
+  <tr><td><code>device_list_commands</code> / <code>search</code> / <code>describe</code></td><td class="allow">Read-only — always allowed. Discovery is safe by construction.</td></tr>
+  <tr><td><code>device_run_command</code></td><td class="confirm">The single execution path — via the policy engine.</td></tr>
+</table>
+<p>Because listing a command ≠ running it, <strong>device discovery/analysis is inherently safe</strong> — itself a
+first-class agent use case.</p>
+
+<h3>Catalog = the second durable artifact</h3>
+<p>One catalog per device <em>profile</em> (model/firmware family), wrapping your existing classified command
+DB + the classifier's output. The access layer reads it as <em>data</em>; the broker turns
+<code>classification</code> + inventory overrides + run mode into a decision. Expected to be incomplete
+(~&lt;10% of commands are "dangerous"; classification is "fairly, not perfectly" derivable → human stays
+in the loop). Example: <a class="src" href="catalogs/acme-model-x.catalog.example.yaml">acme-model-x.catalog.example.yaml</a>.</p>
+
+<h3>Policy is tri-state; the runtime interprets <span class="confirm">confirm</span></h3>
+<p>Decision precedence (broker), highest first:</p>
+<ol>
+  <li>inventory <code>deny_extra</code> → <span class="deny">deny</span></li>
+  <li>inventory <code>preauthorize</code> → a catalog <span class="confirm">confirm</span> becomes <span class="allow">allow</span></li>
+  <li>catalog per-command <code>classification</code></li>
+  <li>classifier confidence below threshold → treat as <code>unknown</code></li>
+  <li><code>unknown</code> → posture set by <strong>resource recoverability</strong> (precious → <span class="deny">deny</span>, rebuild → <span class="confirm">confirm</span>, snapshot → may <span class="allow">allow</span>), narrowed by <code>defaults.unknown</code></li>
+  <li><strong>mode reinterprets confirm:</strong> interactive → prompt human; unattended → <span class="deny">deny</span> unless step 2 preauthorized it</li>
+</ol>
+<p>One catalog serves both worlds, and <strong>nothing dangerous ever runs silently headless.</strong></p>
+
+<!-- 11 -->
+<h2 id="decisions"><span class="n">11</span>Open decisions &amp; gotchas checklist</h2>
+<p class="lede">The things to settle. Bring answers back to work.</p>
+<ul class="checks">
+  <li><strong>run-script door model</strong> (§8): confirm agent-mode = broker client, injected <code>resources</code> handle, access-layer door only outside the sandbox. <span class="tag t-open">the big one</span></li>
+  <li><strong>confirm-in-scripts UX</strong> (§8): interactive prompts human, headless denies-unless-preauthorized. Confirm this is the intended behavior.</li>
+  <li><strong>Deliverable = authored script, recording = audit</strong> (§8): the agent authors a polished, asserted, parameterized script; auto-recording is demoted to provenance. <span class="tag t-new">reframed</span></li>
+  <li><strong>Resource-layer SDK is a product surface</strong>: the injected <code>resources</code> handle is what humans <em>and</em> the agent author real scripts against — ergonomics are now first-class, not incidental.</li>
+  <li><strong>Naming</strong>: inventory vs. run-config — pick one.</li>
+  <li><strong>Keyring persistence</strong>: user/persistent keyring (<code>@u</code>), not session.</li>
+  <li><strong>Default posture for <code>unknown</code></strong>: <code>confirm</code> (current straw-man) vs. <code>deny</code>. Depends on classifier calibration + device recoverability.</li>
+  <li><strong>Classifier confidence threshold</strong>: the number below which a verdict degrades to <code>unknown</code>. Needs your model's calibration.</li>
+  <li><strong>Catalog keyed by profile+version</strong>, not per physical device — assumes same model/firmware ⇒ same command set. True?</li>
+  <li><strong>Host ops vs. device ops</strong>: Windows/CentOS gated by a hand-written method allowlist; only <code>device_run_command</code> is catalog/policy-gated. Enough, or extend policy to host ops?</li>
+  <li><strong>Sessions explicit vs. implicit</strong>: agent opens/names sessions, vs. auto-session-per-host with naming only when &gt;1. Ergonomics call.</li>
+  <li><strong>Recoverability as the primary dial</strong> (§10): capture recoverability per resource (a config field), and fix the posture each tier maps to. <span class="tag t-new">elevated</span></li>
+  <li><strong>Driver registry</strong> (§10): the `kind` → driver registry shape, and which kinds to add first beyond the presenting set (test equipment / SCPI is the obvious next). <span class="tag t-new">new</span></li>
+  <li><strong>bubblewrap vs nsjail</strong> for the two roles (persistent broker-adjacent wrapper vs. per-run agent confinement).</li>
+  <li><strong>Access-layer packaging</strong>: trivially usable standalone on a separate, identically-configured Ubuntu VM where deterministic scripts run.</li>
+  <li><strong>Agent-specific limited Windows account</strong> (vs. current admin) as server-side defense-in-depth. Make the case to the team.</li>
+</ul>
+
+<!-- 12 -->
+<h2 id="build"><span class="n">12</span>Suggested build order</h2>
+<ol>
+  <li><strong>Access layer</strong>: config → credentials → sessions → drivers (<em>windows first</em> — unblocks the specific problem) → ops → catalog.</li>
+  <li><strong>Thin broker</strong> with PolicyEngine + HTTP/JSON, in-process (no sandbox yet).</li>
+  <li><strong>MCP adapter</strong> + <strong>run-script (broker client)</strong>; run Claude Code against it with Bash denied, egress unrestricted (functional first cut).</li>
+  <li><strong>Sandbox</strong>: netns for the agent, egress to broker + ghostunnel only. <em>Now the §8 confinement becomes structural.</em></li>
+  <li><strong>Harden</strong>: limited Windows account; catalog curation workflow; trusted-door run-script for CI.</li>
+</ol>
+<p>Steps 1–3 already solve the <em>specific</em> problem (Windows + CentOS + one device) before any
+sandboxing exists. Sandboxing (4–5) is additive, not a prerequisite — <strong>but the agent-mode run-script
+must be a broker client from step 3</strong>, or step 4 can't retroactively close the hole.</p>
+
+<div class="foot">
+  Straw-man for review · governed by <a class="src" href="../GROUND_TRUTH.md">GROUND_TRUTH.md</a> ·
+  interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a>. React to the shapes and the §11
+  checklist; nothing here is committed.
+</div>
+
+</div>
+</body>
+</html>

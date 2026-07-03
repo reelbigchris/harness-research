@@ -1,4 +1,4 @@
-# Design straw-man — Layer 0, config, and catalog
+# Design straw-man — access layer, config, and catalog
 
 Status: **straw-man for review.** Concrete enough to react to; not committed.
 Governed by [`../GROUND_TRUTH.md`](../GROUND_TRUTH.md). Companion files:
@@ -13,59 +13,72 @@ the shapes; the bodies are stubs.
 ## 1. Package tree
 
 ```
-resource_access/            # Layer 0 — pip-installable, policy-FREE library
+resource_access/            # access layer — pip-installable, policy-FREE library
   __init__.py
-  config.py                 # RunConfig / HostConfig models + loader
+  config.py                 # RunConfig / ResourceConfig models + loader
   credentials.py            # keyring-backed credential provider (keyctl)
   sessions.py               # SessionManager: named/pooled, concurrent, lifecycle
   ops.py                    # OpHandle / result types + long-running op protocol
   catalog.py                # Command / Catalog: read command data + classification
   drivers/
     __init__.py
-    base.py                 # HostDriver ABC
-    windows.py              # WinRM: run_script / list_dir / kill / run_exe
-    centos.py               # ssh: run / iperf_server / iperf_client
-    device.py               # list/search/describe/run_command
+    registry.py             # OPEN driver registry: kind -> ResourceDriver
+    base.py                 # ResourceDriver ABC
+    windows.py              # shell host, WinRM: run_script / list_dir / kill / run_exe
+    centos.py               # shell host, ssh:   run / iperf_server / iperf_client
+    device.py               # command surface:   list/search/describe/run_command
+    instrument.py           # command surface, SCPI/VISA test equipment (same shape)
+    # …new kinds register here without touching the core.
 
-broker/                     # Layer 1 — the enforcement point, runs OUTSIDE sandbox
+broker/                     # broker — the enforcement point, runs OUTSIDE sandbox
   app.py                    # HTTP+JSON service
   policy.py                 # PolicyEngine: classification -> allow/confirm/deny
   runtime.py                # holds creds, sessions, catalogs for a live run
 
-mcp_adapter/                # Layer 2a — thin; exposes broker as MCP tools
+mcp_adapter/                # MCP adapter — thin; exposes broker as MCP tools
   server.py
 
-# Layer 2b (deterministic scripts) is just user code that either
+# scripts (deterministic) are just user code that either
 # `import resource_access` (trusted, bypasses policy) or calls the broker API.
 ```
 
-**Trust boundary in one sentence:** `resource_access` (Layer 0) can do anything;
-the **broker** is the only thing the agent can reach, and it applies policy.
-Vetted scripts import Layer 0 directly and are trusted to skip policy — by design.
+**Trust boundary in one sentence:** `resource_access` (the access layer) can do
+anything; the **broker** is the only thing the agent can reach, and it applies
+policy. Vetted scripts import the access layer directly and are trusted to skip
+policy — by design (the agent's own `run-script` is a broker client, not this
+door — see spec §8).
 
 ---
 
-## 2. Layer 0 interfaces (the reviewable part)
+## 2. Access-layer interfaces (the reviewable part)
 
 ### config.py
 ```python
+Recoverability = Literal["snapshot", "rebuild", "precious"]
+
 @dataclass
-class HostConfig:
+class ResourceConfig:               # was HostConfig — a resource, not just a host
     name: str
-    kind: Literal["windows", "centos", "device"]
+    kind: str                      # resolved against the DRIVER REGISTRY, not a
+                                   # closed enum: "windows"/"centos"/"device"
+                                   # today; "instrument"/"netgear"/... as drivers
+                                   # are registered.
     address: str
     transport: str
     credential_ref: str            # key into the keyring, never the secret
+    recoverability: Recoverability = "precious"   # PRIMARY capability dial (§3):
+                                   # snapshot -> permissive; precious -> curated,
+                                   # default-deny on unknown. Safe default = precious.
     port: int | None = None
     max_sessions: int = 4
     options: dict = field(default_factory=dict)
-    catalog: DeviceCatalogRef | None = None   # device hosts only
+    catalog: DeviceCatalogRef | None = None   # command-surface resources only
 
 @dataclass
 class RunConfig:
     run_id: str
     mode: Literal["interactive", "unattended"]
-    hosts: list[HostConfig]
+    resources: list[ResourceConfig]
     catalog_sources: list[CatalogSource]
     defaults: RunDefaults
 
@@ -138,32 +151,44 @@ Call/return ops return `OpResult`; long-running ops return `OpHandle` and are
 driven via `status/output/wait/kill`.
 
 ### drivers — raw capability per resource kind
+Drivers live in an **open registry** keyed by `kind`; adding a resource kind =
+registering a driver, no core changes.
 ```python
-class HostDriver(ABC):
+def register_driver(kind: str, driver: type[ResourceDriver]) -> None: ...
+def get_driver(kind: str) -> ResourceDriver: ...
+
+class ResourceDriver(ABC):
     @abstractmethod
-    def open_session(self, cfg: HostConfig, cred: Credential,
+    def open_session(self, cfg: ResourceConfig, cred: Credential,
                      *, name: str | None = None) -> Session: ...
 
-class WindowsDriver(HostDriver):   # WinRM
+# ── shell hosts: powerful, general, resist curation (the HARD case) ──────────
+class WindowsDriver(ResourceDriver):   # WinRM
     def run_script(self, s: Session, script: str, args: list[str]) -> OpHandle: ...
     def list_dir(self, s: Session, path: str) -> list[DirEntry]: ...
     def kill(self, s: Session, pid: int) -> None: ...
     def run_exe(self, s: Session, name: str, args: list[str]) -> OpHandle: ...
 
-class CentosDriver(HostDriver):    # ssh
+class CentosDriver(ResourceDriver):    # ssh
     def run(self, s: Session, argv: list[str]) -> OpHandle: ...
     def iperf_server(self, s: Session, **opts) -> OpHandle: ...
     def iperf_client(self, s: Session, target: str, **opts) -> OpHandle: ...
 
-class DeviceDriver(HostDriver):    # the finite, non-composable command interface
+# ── command surfaces: finite, non-composable, catalog-classifiable ──────────
+# The GENERAL, well-behaved shape. DeviceDriver and an InstrumentDriver
+# (SCPI/VISA test equipment) share it — same list/search/describe/run contract.
+class CommandSurfaceDriver(ResourceDriver):
     def list_commands(self, s: Session, *, filter: str | None = None,
                       page: Page = ...) -> Page[Command]: ...
     def search_commands(self, s: Session, query: str, *, page: Page = ...) -> Page[Command]: ...
     def describe_command(self, s: Session, name: str) -> CommandSpec: ...
     def run_command(self, s: Session, name: str, args: dict) -> OpHandle: ...
+
+class DeviceDriver(CommandSurfaceDriver): ...      # hardware device command IF
+class InstrumentDriver(CommandSurfaceDriver): ...  # SCPI/VISA test equipment
 ```
-Note `DeviceDriver.run_command` will run **anything** — enforcement is the
-broker's job, not the driver's.
+Note `run_command` will run **anything** — enforcement is the broker's job, not
+the driver's.
 
 ### catalog.py — command data + classification (NOT enforcement)
 ```python
@@ -189,7 +214,7 @@ def load_catalog(source: CatalogSource) -> Catalog: ...
 
 ---
 
-## 3. Broker (Layer 1) — where policy lives
+## 3. Broker — where policy lives
 
 ```python
 @dataclass
@@ -198,7 +223,7 @@ class PolicyDecision:
     reason: str
 
 class PolicyEngine:
-    def evaluate(self, cmd: Command, host: HostConfig,
+    def evaluate(self, cmd: Command, resource: ResourceConfig,
                  run: RunConfig) -> PolicyDecision: ...
 ```
 
@@ -207,7 +232,9 @@ class PolicyEngine:
 2. Run-config `preauthorize` → a catalog `confirm` becomes **allow**.
 3. Catalog per-command `classification` (`allow` / `confirm` / `deny`).
 4. Classifier confidence `< min_classifier_confidence` → treat as `unknown`.
-5. `unknown` → `defaults.unknown` from the catalog.
+5. `unknown` → posture set by **`resource.recoverability`** (the primary dial),
+   then narrowed by `defaults.unknown`: `precious` → **deny**; `rebuild` →
+   **confirm**; `snapshot` → may **allow** (cheap to roll back).
 6. Then **mode** reinterprets `confirm`:
    - `interactive` → prompt the human;
    - `unattended` → **deny** (only step 2 preauthorization escapes this).
@@ -219,7 +246,7 @@ inherently safe.
 
 ---
 
-## 4. MCP adapter (Layer 2a) — the agent's entire tool surface
+## 4. MCP adapter — the agent's entire tool surface
 
 Small and fixed, regardless of how many devices/commands exist:
 
@@ -267,7 +294,7 @@ These are the choices I made to produce something concrete. Each is a real fork:
 
 ## 6. Suggested build order
 
-1. `resource_access` Layer 0: config → credentials → sessions → drivers
+1. `resource_access` access layer: config → credentials → sessions → drivers
    (windows first, it unblocks your current specific problem) → ops → catalog.
 2. Thin broker with PolicyEngine + HTTP+JSON, in-process (no sandbox yet).
 3. MCP adapter; run Claude Code against it with Bash denied + egress unrestricted

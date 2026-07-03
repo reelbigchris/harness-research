@@ -14,11 +14,13 @@ run:
 hosts:
   # ── Windows Server 2012 R2 device-under-test controller ──────────────
   - name: win-dut-1
-    kind: windows
+    kind: windows                   # resolved against the driver registry
     address: 10.0.12.34
     transport: winrm                # pywinrm / evil-winrm-py style
     port: 5985
     credential_ref: win-dut-1       # -> keyring, NOT the secret
+    recoverability: snapshot        # capability dial: snapshot|rebuild|precious
+                                    # snapshot -> lean permissive (roll back on error)
     options:
       script_dir: 'C:\agent\scripts'
       allowed_scripts:              # allowlist: only these may be run
@@ -35,10 +37,13 @@ hosts:
     transport: ssh
     port: 22
     credential_ref: perf-centos-1
+    recoverability: snapshot        # recoverable VM -> permissive
 
-  # ── A hardware device with a command interface ───────────────────────
+  # ── A hardware device with a command interface (a "command surface" —
+  #    same shape as a SCPI/VISA test instrument) ───────────────────────
   - name: dut-device-A
     kind: device
+    recoverability: precious        # irreplaceable -> curated catalog only, default-deny
     address: 10.0.12.100
     transport: device-cli           # however the command interface is reached
     credential_ref: dut-device-A
