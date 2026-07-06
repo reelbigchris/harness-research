@@ -56,6 +56,7 @@
   ul.checks{list-style:none;padding-left:0}
   ul.checks li{padding:6px 0 6px 26px;position:relative;border-bottom:1px dotted var(--line)}
   ul.checks li::before{content:"☐";position:absolute;left:0;top:5px;color:var(--accent)}
+  ul.checks li.done::before{content:"☑";color:var(--ok)}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   @media(max-width:680px){.grid2{grid-template-columns:1fr}}
   figure{margin:20px 0;text-align:center}
@@ -72,9 +73,9 @@
   <h1>Sandboxed Agent + Resource-Access Layer</h1>
   <div class="sub">
     <span class="pill">STRAW-MAN FOR REVIEW</span>
-    A consolidated design spec: goals, threat model, the layering, the CLI workflow, and the
-    open decisions. Governed by <a class="src" href="../GROUND_TRUTH.md">GROUND_TRUTH.md</a>;
-    interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a>. Last synced 2026-07-02.
+    A consolidated design spec: goals, threat model, the layering, the CLI workflow, evidence
+    bundles, and the open decisions. Governed by <a class="src" href="../GROUND_TRUTH.md">GROUND_TRUTH.md</a>;
+    interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a>. Last synced 2026-07-04.
   </div>
 </header>
 
@@ -87,10 +88,12 @@
   <a href="#cli">6 CLI surface</a>
   <a href="#flow">7 Workflow</a>
   <a href="#runscript">8 run-script ★</a>
-  <a href="#inventory">9 Inventory</a>
-  <a href="#devices">10 Resources &amp; policy</a>
-  <a href="#decisions">11 Open decisions</a>
-  <a href="#build">12 Build order</a>
+  <a href="#evidence">9 Evidence ★</a>
+  <a href="#inventory">10 Inventory</a>
+  <a href="#devices">11 Resources &amp; policy</a>
+  <a href="#wire">12 Wire surface ★</a>
+  <a href="#decisions">13 Open decisions</a>
+  <a href="#build">14 Build order</a>
 </nav>
 
 <!-- 1 -->
@@ -103,7 +106,7 @@ scopes, power supplies), network gear — and a way to let AI agents interact wi
 <em>safely</em> <strong>and</strong> <em>at all</em>. "At all" is half the problem: much lab pain is just <strong>auth</strong>
 (VISA strings, GPIB/LXI addresses, instrument logins, keychain messes). The answer is one
 <strong>resource-access layer</strong> that confines the agent and exposes clean, authenticated interfaces to
-every resource kind — extensible via an open <strong>driver registry</strong> (§10). It serves two consumers
+every resource kind — extensible via an open <strong>driver registry</strong> (§11). It serves two consumers
 with the <em>same</em> interfaces:</p>
 <div class="grid2">
   <div class="card"><strong>The agent</strong> — development &amp; exploratory testing. Confined. Discovers
@@ -111,8 +114,16 @@ with the <em>same</em> interfaces:</p>
   <div class="card"><strong>Deterministic scripts</strong> — automated component testing. No AI. The
   endpoint the agent is scaffolding toward.</div>
 </div>
-<p>The agent is scaffolding used to <em>discover</em> automation; the deliverable is a script that runs
-against an arbitrary inventory with no AI in the loop.</p>
+<div class="callout">
+  <h4>The presenting pain: component testing today</h4>
+  Component tests are <strong>manual procedures</strong>: a tester walks steps that hop across the
+  device's own CLI, several VMs (Windows and Linux, common and bespoke tools), and traffic/test
+  equipment — <strong>copy-pasting command output and log contents as evidence</strong> at every step.
+  Slow, error-prone, and setup mistakes surface hours in. The device's own command interface is an
+  element of <em>every</em> procedure and all development. So the automated deliverable is not just
+  pass/fail — it is the <strong>evidence bundle</strong> (§9), and the source spec for a script is the
+  existing manual procedure.
+</div>
 <div class="callout">
   <h4>The presenting case, not the scope</h4>
   What kicked this off — an agent driving a Windows Server 2012 R2 VM (WinRM), a CentOS 7 VM
@@ -129,6 +140,7 @@ against an arbitrary inventory with no AI in the loop.</p>
   <ul>
     <li>Protect the precious, hard-to-recover resources (hardware, test equipment, live DUTs) from harm — direct or indirect.</li>
     <li>Two goods: <strong>uniform authenticated access</strong> ("at all") <em>and</em> <strong>safety curation</strong> (the allowlist) — somewhat independent.</li>
+    <li>Runs produce their <strong>evidence bundle automatically</strong> — per-step, timestamped capture of what testers copy-paste by hand today (§9).</li>
     <li><strong>Extensible to new resource kinds</strong> via a driver registry — complexity added only when we choose to.</li>
     <li>One infrastructure for the agent <em>and</em> deterministic scripts — don't build it twice.</li>
     <li>Usable by the whole team, including testers with little dev experience.</li>
@@ -143,6 +155,7 @@ against an arbitrary inventory with no AI in the loop.</p>
     <li>Audit trail — not required.</li>
     <li>Hosted-service design — explicitly deferred.</li>
     <li>Untrusted model vendor — out of scope.</li>
+    <li><strong>Lab reservation / scheduling</strong> — stays in the existing JIRA/Confluence process. Runs <em>reference</em> a reservation (§10); this system never manages one.</li>
   </ul>
 </div>
 </div>
@@ -154,14 +167,26 @@ against an arbitrary inventory with no AI in the loop.</p>
   <tr><th>Primary threat</th><td>The agent making a destructive mistake against a precious resource — directly or via a VM/software.</td></tr>
   <tr><th>Secondary</th><td>Network-config changes; data loss.</td></tr>
   <tr><th>Out of scope</th><td>Prompt injection; untrusted vendor; compliance/audit.</td></tr>
-  <tr><th>Recoverability</th><td>The <strong>primary capability dial</strong> — how recoverable a resource is sets how much raw capability to expose. See §10.</td></tr>
+  <tr><th>Recoverability</th><td>The <strong>primary capability dial</strong> — how recoverable a resource is sets how much raw capability to expose. Bounded by the resource's <em>edges</em>: see below. §11.</td></tr>
 </table>
+<div class="callout warn">
+  <h4>Harm-through vs. harm-to — the indirect path <span class="tag t-new">2026-07-03</span></h4>
+  Recoverability governs harm <em>to</em> a resource, not harm <em>through</em> it. A snapshot-restorable
+  VM whose purpose is talking to a precious device — and firewalling it off is <strong>not an option</strong>,
+  device access is <em>why the VM exists</em> — is a route around the device catalog if it exposes
+  arbitrary shell. <strong>Posture rule:</strong> permissive shell only on hosts with <strong>no edge to a
+  precious resource</strong>. Device-adjacent hosts get allowlisted scripts, <strong>cataloged command
+  surfaces</strong> (incl. team CLIs like <code>devctl.exe</code>), and read-only facets — <span class="deny">no raw shell</span>.
+  The dial reads: <em>snapshot AND no precious edges → permissive.</em>
+</div>
 <div class="callout key">
   <h4>The social requirement</h4>
   Assurances must be <strong>structural</strong> ("the packets have nowhere to go"), not <strong>advisory</strong>
   ("we told it not to"). Every safety claim in this doc should reduce to a thing the agent
   <em>physically cannot reach</em> — not a rule we hope it follows. This is the test a skeptical team
-  lead will apply, and it's the reason <a href="#runscript">§8</a> exists.
+  lead will apply, and it's the reason <a href="#runscript">§8</a> exists. The day-one posture that
+  passes this test with zero curation: <strong>confirm-everything</strong> on device-touching commands (§11) —
+  <em>no command reached a device without a human approving that specific command.</em>
 </div>
 
 <!-- 4 -->
@@ -187,7 +212,10 @@ conflate them.</p>
   The allowlist only counts if it <strong>cannot be bypassed.</strong> The agent must <strong>never hold
   credentials</strong> and must have <strong>no network reachability</strong> to the VMs/devices. Then it doesn't
   matter what tools the agent has (even Bash) — there is <em>no route</em> to a device except through the
-  broker's enumerated operations.
+  broker's enumerated operations. <strong>Caveat:</strong> that covers the agent's <em>direct</em> routes.
+  An <em>indirect</em> route — arbitrary shell on a VM that itself reaches a device — would bypass the
+  catalog entirely; the §3 posture rule (no raw shell on device-adjacent hosts) is part of what keeps
+  this invariant true, <em>not</em> an optional hardening step.
 </div>
 
 <!-- 5 -->
@@ -233,7 +261,7 @@ enforced by the network namespace, not by a config flag.</p>
   <text x="576" y="82" font-size="13" text-anchor="middle" font-weight="700">BROKER</text>
   <text x="576" y="100" font-size="11" text-anchor="middle" fill="#6b675f">holds creds · owns connections</text>
   <text x="576" y="116" font-size="11" text-anchor="middle" fill="#6b675f"><tspan font-weight="700" fill="#7a4b2b">POLICY ENGINE</tspan> · the enforcement point</text>
-  <text x="576" y="132" font-size="11" text-anchor="middle" fill="#6b675f">HTTP + JSON</text>
+  <text x="576" y="132" font-size="11" text-anchor="middle" fill="#6b675f">one JSON operation surface · approve CLI</text>
 
   <!-- layer 0 -->
   <rect x="436" y="160" width="280" height="66" rx="10" fill="#eef1ea" stroke="#2f6b3a"/>
@@ -254,7 +282,7 @@ enforced by the network namespace, not by a config flag.</p>
   <!-- resources -->
   <rect x="436" y="322" width="88" height="70" rx="8" fill="#fff" stroke="#8a2f2f"/>
   <text x="480" y="352" font-size="11" text-anchor="middle" font-weight="700">Windows</text>
-  <text x="480" y="368" font-size="10" text-anchor="middle" fill="#6b675f">WinRM</text>
+  <text x="480" y="368" font-size="10" text-anchor="middle" fill="#6b675f">WinRM · device-adjacent</text>
   <rect x="532" y="322" width="88" height="70" rx="8" fill="#fff" stroke="#8a2f2f"/>
   <text x="576" y="352" font-size="11" text-anchor="middle" font-weight="700">CentOS</text>
   <text x="576" y="368" font-size="10" text-anchor="middle" fill="#6b675f">ssh · iperf</text>
@@ -285,10 +313,23 @@ The vetted-script door (access layer, bottom right) exists only <em>outside</em>
 <table>
   <tr><th>Component</th><th>What</th><th>Policy?</th></tr>
   <tr><td><strong>Access layer</strong> · <code>resource_access</code></td><td>Raw capability: sessions, credential injection, per-device drivers, command-catalog data. Python, pip-installable.</td><td>None — can do anything.</td></tr>
-  <tr><td><strong>Broker</strong></td><td>Access layer + policy engine + auth + HTTP/JSON + session lifecycle. Runs <em>outside</em> the sandbox.</td><td class="allow">THE enforcement point.</td></tr>
-  <tr><td><strong>MCP adapter</strong></td><td>Thin. Exposes the small fixed tool surface to Claude Code.</td><td>Inherited from broker.</td></tr>
+  <tr><td><strong>Broker</strong></td><td>Access layer + policy engine + auth + the JSON operation surface + session lifecycle. Runs <em>outside</em> the sandbox.</td><td class="allow">THE enforcement point.</td></tr>
+  <tr><td><strong>MCP adapter</strong></td><td>Thin. Exposes the same operation surface to Claude Code as MCP tools.</td><td>Inherited from broker.</td></tr>
   <tr><td><strong>Scripts</strong></td><td>User code. Trusted → access layer direct (bypass), or broker API.</td><td class="confirm">By which door — see §8.</td></tr>
 </table>
+
+<div class="callout key">
+  <h4>One operation surface, wire-first <span class="tag t-new">2026-07-03</span></h4>
+  Any design where an unvetted, agent-authored script executes must keep credentials out of the
+  script's process — so a process boundary, and an SDK that works across it, are unavoidable
+  <em>wherever</em> the runner lives. The MCP adapter <em>already</em> forces the whole agent-facing
+  surface to be JSON-in/JSON-out. Therefore: <strong>the MCP tools and the script SDK are the same
+  operation surface.</strong> The injected <code>resources</code> handle is a thin client of that wire;
+  the trusted door is a local in-process implementation of the <em>same interface</em>. Design the wire
+  surface first — live handles become ids + polling, sessions need affinity, outputs paginate —
+  and the Pythonic layer is a client of it. This is what makes §8 nearly free. The v1 surface is
+  drafted in <a href="#wire">§12</a>.
+</div>
 
 <!-- 6 -->
 <h2 id="cli"><span class="n">6</span>The CLI surface</h2>
@@ -304,6 +345,11 @@ interface to the system.</p>
   <tr>
     <td><code>verify-auth</code></td>
     <td>Opens a session to each resource and confirms creds work. Devices: a <strong>read-only</strong> probe (e.g. <code>list_commands</code>). Fail fast, before launching the agent.</td>
+    <td>inventory + keyring</td><td><span class="tag t-dec">preflight</span></td>
+  </tr>
+  <tr>
+    <td><code>stage-artifacts</code></td>
+    <td>Walks the inventory's <code>artifacts:</code> section: <code>fetch</code>-mode entries are pulled from CI and placed on their target resource; <code>expect</code>-mode entries are asserted present at the declared version — <strong>fail preflight, not hour two</strong>. Build/version provenance is recorded into the evidence bundle (§9).</td>
     <td>inventory + keyring</td><td><span class="tag t-new">NEW</span></td>
   </tr>
   <tr>
@@ -312,9 +358,14 @@ interface to the system.</p>
     <td>inventory + keyring</td><td><span class="tag t-dec">the "wrapper"</span></td>
   </tr>
   <tr>
+    <td><code>approve &lt;token&gt;</code></td>
+    <td>Out-of-band confirmation: when the broker answers a gated operation with <code>denied-pending-approval</code> + a one-time token, the human approves from a second terminal; the agent retries. See §8.</td>
+    <td>broker</td><td><span class="tag t-new">NEW — confirm v1</span></td>
+  </tr>
+  <tr>
     <td><code>run-script</code></td>
-    <td>Runs a script with resource access from the inventory. Two modes / two doors — the crux, see §8.</td>
-    <td>inventory (+ keyring / broker)</td><td><span class="tag t-open">UNBAKED — §8</span></td>
+    <td>Runs a script with resource access from the inventory. Two modes / two doors — see §8.</td>
+    <td>inventory (+ keyring / broker)</td><td><span class="tag t-dec">door model decided</span></td>
   </tr>
 </table>
 <div class="callout">
@@ -332,15 +383,15 @@ interface to the system.</p>
     <path d="M0,0 L8,4 L0,8 z" fill="#6b675f"/></marker></defs>
   <g font-size="12" text-anchor="middle">
     <rect x="10" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
-    <text x="70" y="42" font-weight="700">write</text><text x="70" y="58" fill="#6b675f">inventory.yaml</text>
+    <text x="70" y="42" font-weight="700">pick inventory</text><text x="70" y="58" fill="#6b675f">+ reservation ref</text>
     <rect x="152" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
     <text x="212" y="42" font-weight="700">store-creds</text><text x="212" y="58" fill="#6b675f">→ keyring</text>
     <rect x="294" y="20" width="120" height="52" rx="9" fill="#fffdf9" stroke="#7a4b2b"/>
-    <text x="354" y="42" font-weight="700">verify-auth</text><text x="354" y="58" fill="#6b675f">preflight</text>
+    <text x="354" y="42" font-weight="700">preflight</text><text x="354" y="58" fill="#6b675f">auth + artifacts</text>
     <rect x="436" y="20" width="120" height="52" rx="9" fill="#eaf1f6" stroke="#2b5c7a"/>
     <text x="496" y="42" font-weight="700">launch-agent</text><text x="496" y="58" fill="#6b675f">explore + build</text>
     <rect x="578" y="20" width="130" height="52" rx="9" fill="#eef1ea" stroke="#2f6b3a"/>
-    <text x="643" y="42" font-weight="700">run-script</text><text x="643" y="58" fill="#6b675f">the deliverable</text>
+    <text x="643" y="42" font-weight="700">run-script</text><text x="643" y="58" fill="#6b675f">script + evidence</text>
     <line x1="130" y1="46" x2="150" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
     <line x1="272" y1="46" x2="292" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
     <line x1="414" y1="46" x2="434" y2="46" stroke="#6b675f" marker-end="url(#c)"/>
@@ -354,16 +405,18 @@ interface to the system.</p>
 </svg>
 <figcaption>Author once, run against arbitrary inventories forever. The agent develops the script
 in the <em>same</em> broker-gated environment the final <code>run-script</code> provides — so "works in dev"
-means "works headless."</figcaption>
+means "works headless." Preflight (auth + artifacts) fails in second one, not hour two.</figcaption>
 </figure>
-<p><strong>Typical task:</strong> write an inventory → <code>store-creds</code> → <code>verify-auth</code> →
-<code>launch-agent</code> → with the agent's help, build a script that does the job using the available
-resources → hand off <code>run-script &lt;inventory&gt; &lt;script&gt;</code> as a reusable, AI-free component test.</p>
+<p><strong>Typical task:</strong> reserve resources the usual way (JIRA/Confluence) → pick an inventory,
+point its <code>reservation:</code> at the ticket → <code>store-creds</code> → <code>verify-auth</code> +
+<code>stage-artifacts</code> → <code>launch-agent</code> → with the agent's help, translate the manual
+procedure into a step-structured script → hand off <code>run-script &lt;inventory&gt; &lt;script&gt;</code>
+as a reusable, AI-free component test that emits its evidence bundle.</p>
 
 <!-- 8 -->
-<h2 id="runscript"><span class="n">8</span>run-script — the resolution ★</h2>
-<p class="lede">This is the piece that wasn't baked. Getting it right is what keeps the whole safety
-story structural.</p>
+<h2 id="runscript"><span class="n">8</span>run-script — two doors, one surface ★</h2>
+<p class="lede">Getting this right is what keeps the whole safety story structural — and it turned out
+to be cheaper than it looked.</p>
 
 <div class="callout warn">
   <h4>The trap</h4>
@@ -373,8 +426,7 @@ story structural.</p>
   run-script, and <strong>walk straight around the policy engine.</strong> The sandbox becomes theater.
 </div>
 
-<p>So <code>run-script</code> is not one thing. It is <strong>two doors, and the agent is structurally confined
-to the guarded one:</strong></p>
+<p>So <code>run-script</code> is two doors, and the agent is structurally confined to the guarded one:</p>
 
 <div class="grid2">
 <div class="card">
@@ -393,7 +445,18 @@ to the guarded one:</strong></p>
 </div>
 
 <div class="callout key">
-  <h4>The missing idea: inject the handle, don't let the script import it</h4>
+  <h4>Why this is nearly free <span class="tag t-new">2026-07-03</span></h4>
+  The worry was that broker-gated run-script drags a whole RPC-able SDK into existence. But that SDK
+  is unavoidable in <em>any</em> safe design (creds must stay out of the script's process), and the MCP
+  adapter already pays for it: <strong>the script's <code>resources</code> handle is a thin client of the
+  same JSON operation surface the MCP tools use</strong> (§5). No second protocol, no second policy path.
+  What it buys is the <strong>closed loop</strong>: the agent runs the script it's authoring, sees what fails,
+  and fixes it — author-without-running is a transcript with extra steps, and the "something wasn't
+  obvious until later in the procedure" class of bug is exactly what iteration catches.
+</div>
+
+<div class="callout key">
+  <h4>Inject the handle, don't let the script import it</h4>
   A script is written against <strong>one <code>resources</code> handle that run-script injects</strong> — not
   against imports the script chooses. run-script supplies the implementation: broker-backed for the
   agent, access-layer-backed (or broker-backed) for the trusted runner. <strong>Same script text, different door,
@@ -411,7 +474,7 @@ def main(resources):
     win.run_script("collect_telemetry.py")
     dev.run_command("restart_interface", iface="eth0")   # policy-gated
 
-#  agent   :  run-script (broker client)   -> confirm prompts the human
+#  agent   :  run-script (broker client)   -> confirm = pending-approval token
 #  headless:  run-script &lt;inv&gt; script.py    -> confirm = deny unless preauthorized
 #  trusted :  run-script --trusted ...      -> access-layer direct, policy bypassed
 </code></pre>
@@ -424,50 +487,125 @@ def main(resources):
   gated path and checks it meets the objective, before handing it off.</li>
 </ul>
 
-<div class="callout key">
-  <h4>The deliverable is an authored script, not a recording</h4>
-  Auto-recording the agent's calls into a runnable script is worth keeping — as an <strong>audit trail</strong>
-  of what actually executed (and, if useful, a rough sketch to refactor from). But it is <em>not</em> the
-  output. A transcript replays exploration, dead-ends, and retries; a component test is
-  <strong>intentional</strong>: setup, the operations that matter, assertions, teardown, parameterized over the
-  inventory. So the agent's job is to <strong>author a polished script against the resource-layer SDK</strong>
-  that meets the objective — and run it through the gated path (above) to prove it.
-  <em>Recording = provenance; authorship = deliverable.</em> This raises the bar on the SDK: the injected
-  <code>resources</code> handle is a <strong>public authoring surface</strong>, not an internal detail — it has to
-  be pleasant to write real scripts against.
-</div>
-
 <div class="callout">
-  <h4>Open sub-question: who answers <span class="confirm">confirm</span> in a script?</h4>
-  Interactive dev → the agent surfaces the prompt to the human. Headless → <code>confirm</code> becomes
-  <strong>deny</strong> unless the inventory's <code>preauthorize</code> lists that command. This is already the
-  tri-state model (§10) — run-script just inherits it. Nothing new to invent; confirm this is the intended UX.
+  <h4>Confirm mechanism v1 — decided direction <span class="tag t-dec">2026-07-03</span></h4>
+  A gated call answers <code>denied-pending-approval</code> + reason + a <strong>one-time token</strong>. The
+  human approves out-of-band — <code>approve &lt;token&gt;</code> from a second terminal — and the agent
+  retries. Keeps the broker independent of MCP prompting machinery; identical shape headless
+  (preauthorization = approval granted in advance). <strong>MCP elicitation</strong> (the server asking the
+  client to prompt the user mid-call) is the upgrade path if the two-terminal dance grates. Validate
+  during real agent sessions before investing further (§13).
 </div>
 
 <!-- 9 -->
-<h2 id="inventory"><span class="n">9</span>The inventory file</h2>
-<p>Declares <em>this run's</em> resource set — which VMs/devices, connection params, session limits,
-per-run policy overrides. Per run, not global: people run against different sets. Secrets never appear;
-<code>credential_ref</code> is a key into the keyring. Testers <em>pick</em> one; they don't author from scratch.
-Full example: <a class="src" href="examples/run-config.example.yaml">run-config.example.yaml</a>.</p>
+<h2 id="evidence"><span class="n">9</span>Steps, evidence &amp; the deliverable ★</h2>
+<p class="lede">The run's deliverable is not pass/fail. It is the evidence bundle — the thing testers
+produce by hand today.</p>
+
+<div class="callout key">
+  <h4>Procedure-as-spec → step-structured script → evidence report</h4>
+  The source spec for a script is the <strong>existing manual test procedure</strong>. The script mirrors its
+  steps, preserving procedure step IDs for traceability. And because <em>every</em> operation's I/O already
+  flows through the access layer, per-step, timestamped evidence capture (command, output, log excerpts,
+  artifact versions, reservation ref) is <strong>a report to format, not a feature to build</strong>.
+</div>
+
+<pre><code># Sketch — lean: pytest with a fixture-injected `resources` handle.
+# Step IDs come from the manual procedure; evidence is captured automatically.
+def test_link_reset(resources, evidence):
+    win = resources.host("win-dut-1")
+    dev = resources.host("dut-device-A")
+
+    with evidence.step("3.1 — verify device link state"):
+        out = dev.run_command("show_status")
+        assert "link: up" in out.text
+
+    with evidence.step("3.2 — reset the link from the controller"):
+        win.run_script("reset_link.py")
+
+    with evidence.step("3.3 — confirm from device logs"):
+        log = dev.run_command("get_log", tail=200)
+        assert "link re-established" in log.text
+</code></pre>
+
+<table>
+  <tr><th>Artifact</th><th>Role</th></tr>
+  <tr><td><strong>Authored script</strong> (agent-written, human-vetted)</td><td>The durable automation. Intentional: setup, the operations that matter, assertions, teardown, parameterized over the inventory. <em>Not</em> a transcript.</td></tr>
+  <tr><td><strong>Evidence bundle</strong> (per run)</td><td>Per-step, timestamped capture of commands/output/logs + provenance (artifact builds, reservation ref). Replaces the copy-paste afternoon. The demo centerpiece.</td></tr>
+  <tr><td><strong>Agent-action recording</strong></td><td>Audit/provenance of what the agent actually executed during development. Demoted: never the deliverable.</td></tr>
+</table>
+
+<div class="callout">
+  <h4>Deterministic container — lean: pytest plugin</h4>
+  A pytest plugin injects <code>resources</code> (and <code>evidence</code>) as fixtures, parameterized by the
+  inventory. Buys assertions, parameterization, step reporting that feeds the evidence bundle, and CI
+  integration for free — and "the agent authors a test file" is a stronger hand-off than "a script."
+  <strong>Validate with non-dev testers before committing</strong> (§13).
+</div>
+
+<div class="callout key">
+  <h4>The killer demo</h4>
+  Automate <strong>one real procedure currently being run manually</strong>, end-to-end. Show the manual
+  procedure everyone knows, the script, the run, and the <strong>evidence report</strong> that used to be an
+  afternoon of copy-paste. The agent barely appears — it's the thing that <em>wrote</em> the script,
+  developed under confirm-everything (§11) with a human approving each device command. That answers
+  both standing objections at once: the tests are automated, and "agents will damage devices" is met
+  with a structural story, not a promise.
+</div>
+
+<!-- 10 -->
+<h2 id="inventory"><span class="n">10</span>The inventory file</h2>
+<p>Declares <em>this run's</em> resource set <strong>and logistics</strong> — which VMs/devices, connection
+params, topology, facets, artifacts to stage, per-run policy overrides. Per run, not global: people run
+against different sets. Secrets never appear; <code>credential_ref</code> is a key into the keyring.
+Testers <em>pick</em> one; they don't author from scratch.
+Full v2 example: <a class="src" href="examples/run-config.example.yaml">run-config.example.yaml</a>.</p>
 <pre><code>run:
-  mode: interactive          # interactive | unattended
-hosts:
-  - name: win-dut-1
-    kind: windows                    # resolved against the driver registry
-    address: 10.0.12.34
-    transport: winrm
-    credential_ref: win-dut-1        # -> keyring, NOT the secret
-    recoverability: snapshot         # the capability dial -> lean permissive
-    options:
-      allowed_scripts: [collect_telemetry.py, reset_link.py]
+  mode: interactive                # interactive | unattended
+  reservation: { ref: LAB-1234 }   # reserved via the EXISTING process (JIRA/
+                                   # Confluence) — provenance, NOT a lock
+
+artifacts:                         # logistics as preflight, provenance as evidence
+  - name: devctl
+    dest: { resource: win-dut-1, path: 'C:\team\bin' }
+    mode: fetch                    # pull this build from CI and place it
+    source: { ci: https://ci.example/job/devctl, build: "1.4.2+9871" }
+  - name: telemetry-scripts
+    dest: { resource: win-dut-1, path: 'C:\agent\scripts' }
+    mode: expect                   # assert already there (ad-hoc dev); fail preflight if not
+
+resources:
+  - name: win-dut-1                # DEVICE-ADJACENT -> recoverability alone
+    kind: windows                  # does not earn it a shell (harm-through)
+    recoverability: snapshot
+    facets:
+      shell: none                  # no arbitrary PS/cmd
+      scripts: { allowed: [collect_telemetry.py, reset_link.py] }
+      command_surface:             # the team CLI is a CATALOGED command surface
+        exe: 'C:\team\bin\devctl.exe'
+        catalog: { profile: devctl, version: "1.4" }
+
+  - name: perf-centos-1            # no precious edges -> the permissive case
+    kind: centos
+    recoverability: snapshot
+    facets: { shell: permissive }
+
   - name: dut-device-A
     kind: device
-    recoverability: precious         # -> curated catalog only, default-deny
+    recoverability: precious       # curated catalog only, default-deny
+    reachable_via: [win-dut-1]     # the edge that closes win-dut-1's shell
     catalog:
       profile: acme-model-x
       preauthorize: [restart_interface]   # confirm -> allow (esp. unattended)
-      deny_extra:   [factory_reset]        # force-deny on top of catalog</code></pre>
+      deny_extra:   [factory_reset]       # force-deny on top of catalog
+
+  - name: dut-manager              # software ON a VM: the composite resource
+    kind: managed-app
+    hosted_on: win-dut-1           # facets bind through the host's driver
+    facets:
+      process: { match: DutManager.exe, status: allow, start: confirm, stop: confirm }
+      config_files: { root: 'C:\DutManager\conf', edit: confirm }
+      logs: { root: 'C:\DutManager\logs', read: allow }</code></pre>
 
 <div class="callout warn">
   <h4>Gotcha: keyring must persist across CLI invocations</h4>
@@ -476,21 +614,37 @@ hosts:
   (<code>@u</code>)</strong>, or the broker won't see what store-creds wrote.
 </div>
 
-<!-- 10 -->
-<h2 id="devices"><span class="n">10</span>Resources, drivers &amp; policy</h2>
-<p class="lede">Resources are heterogeneous; each kind is a driver in an open registry. Two broad shapes,
-and one dial that decides how much capability to hand over.</p>
+<!-- 11 -->
+<h2 id="devices"><span class="n">11</span>Resources, drivers &amp; policy</h2>
+<p class="lede">Resources form a graph, not a list. Each kind is a driver in an open registry; a resource
+is a bundle of typed facets; policy attaches per-facet.</p>
+
+<div class="callout key">
+  <h4>Topology + facets <span class="tag t-new">2026-07-03 · details straw-man</span></h4>
+  Resources can be <code>hosted_on</code> / reached <code>via</code> other resources (the device via the
+  Windows VM; an application on a Windows <em>or</em> Linux host). A resource is a bundle of typed
+  <strong>facets</strong> — shell, filesystem, process, command-surface, config-files, logs — drivers provide
+  facets, and <strong>policy attaches per-facet</strong>. This buys: the software-on-a-VM composite resource
+  for free (the host-OS difference lives in the <em>host's</em> driver); team CLIs like
+  <code>devctl.exe</code> modeled as cataloged command surfaces instead of shell invocations; and a
+  principled home for the harm-through rule — a host's shell facet is bounded by its <em>edges</em>, not
+  just its own recoverability. "Shell host vs. command surface" becomes a taxonomy of <strong>facets</strong>,
+  not of resources.
+</div>
 
 <div class="grid2">
 <div class="card">
-  <h3 style="margin-top:0">Arbitrary-shell hosts <span class="tag t-open">the hard case</span></h3>
-  <p>VMs — Windows/WinRM, Linux/ssh. Powerful and general, but "run any command" <strong>resists
-  curation</strong>. Usually recoverable (snapshot) → lean permissive.</p>
+  <h3 style="margin-top:0">Shell facets <span class="tag t-open">the hard case</span></h3>
+  <p>"Run any command" resists curation. Permissive <strong>only</strong> when the host is recoverable
+  <em>and</em> has no edge to a precious resource. Device-adjacent hosts: <span class="deny">shell: none</span> —
+  allowlisted scripts, cataloged command surfaces, read-only facets instead.</p>
 </div>
 <div class="card">
   <h3 style="margin-top:0">Command surfaces <span class="tag t-new">the general case</span></h3>
-  <p>Hardware devices <em>and</em> test equipment (SCPI/VISA). A finite, non-composable command set →
-  fits the search-invoke + catalog model below. The well-behaved shape; the shell host is the outlier.</p>
+  <p>Hardware devices, test equipment (SCPI/VISA), <em>and team CLIs like <code>devctl</code></em>. A finite,
+  non-composable command set → fits the search-invoke + catalog model below. The device's own command
+  interface is <strong>core v1</strong> — it appears in every procedure. (Debugger interfaces: dev-only, out of
+  scope for now.)</p>
 </div>
 </div>
 
@@ -502,20 +656,20 @@ and one dial that decides how much capability to hand over.</p>
 </div>
 
 <div class="callout">
-  <h4>Recoverability is the primary capability dial</h4>
-  How much <em>raw</em> capability to expose is set per-resource by how recoverable it is — this is the
-  principled answer to "do whatever" vs. "curated safe set":
+  <h4>Recoverability is the primary capability dial — bounded by edges</h4>
+  How much <em>raw</em> capability to expose is set per-resource by how recoverable it is:
   <ul style="margin:6px 0 0">
-    <li><strong>snapshot-restorable</strong> → <span class="allow">permissive</span> (a shell is fine; roll back on a mistake) — where "the libraries allow anything" is actually <em>safe</em>;</li>
+    <li><strong>snapshot-restorable, no precious edges</strong> → <span class="allow">permissive</span> (a shell is fine; roll back on a mistake);</li>
+    <li><strong>snapshot-restorable, device-adjacent</strong> → <span class="confirm">gated facets only</span> (harm-through rule, §3);</li>
     <li><strong>rebuildable</strong> → <span class="confirm">confirm</span> on mutation;</li>
     <li><strong>precious / irreplaceable</strong> → <span class="deny">curated catalog only</span>, default-deny on unknown.</li>
   </ul>
-  Secondary dials: <strong>curation maturity</strong> (unknown → confirm early, earns <span class="allow">allow</span>
-  as the catalog matures — the agent helps by proposing classifications humans ratify) and
-  <strong>read-vs-mutate</strong> (discovery is safe by construction, always).
+  Secondary dials: <strong>curation maturity</strong> (see below) and <strong>read-vs-mutate</strong>
+  (discovery is safe by construction, always). Note: the dial assumes rollback actually happens —
+  whether snapshot/restore is itself a driver operation is open (§13).
 </div>
 
-<h3>Command model (devices &amp; instruments)</h3>
+<h3>Command model (devices, instruments, team CLIs)</h3>
 <p>A command surface exposes <strong>thousands</strong> of commands that <strong>vary per unit</strong>. So: no one-tool-per-command.
 A fixed, small, data-driven surface — <strong>search + invoke:</strong></p>
 <table>
@@ -527,11 +681,20 @@ A fixed, small, data-driven surface — <strong>search + invoke:</strong></p>
 first-class agent use case.</p>
 
 <h3>Catalog = the second durable artifact</h3>
-<p>One catalog per device <em>profile</em> (model/firmware family), wrapping your existing classified command
-DB + the classifier's output. The access layer reads it as <em>data</em>; the broker turns
+<p>One catalog per <em>profile</em> (model/firmware family — and per team-CLI version), wrapping the existing
+classified command DB + the classifier's output. The access layer reads it as <em>data</em>; the broker turns
 <code>classification</code> + inventory overrides + run mode into a decision. Expected to be incomplete
 (~&lt;10% of commands are "dangerous"; classification is "fairly, not perfectly" derivable → human stays
 in the loop). Example: <a class="src" href="catalogs/acme-model-x.catalog.example.yaml">acme-model-x.catalog.example.yaml</a>.</p>
+
+<div class="callout key">
+  <h4>Initial posture: confirm-everything <span class="tag t-new">2026-07-03</span></h4>
+  Day one, every device-touching command is <span class="confirm">confirm</span>. No curation needed, and
+  the safety story is purely structural: <em>no command reached a device without a human approving that
+  specific command; the agent has no credentials and no network route to do otherwise.</em> Curation
+  maturity then earns <span class="allow">allow</span> for known-safe queries over time — the classifier's
+  judgment never has to be defended up front.
+</div>
 
 <h3>Policy is tri-state; the runtime interprets <span class="confirm">confirm</span></h3>
 <p>Decision precedence (broker), highest first:</p>
@@ -541,49 +704,183 @@ in the loop). Example: <a class="src" href="catalogs/acme-model-x.catalog.exampl
   <li>catalog per-command <code>classification</code></li>
   <li>classifier confidence below threshold → treat as <code>unknown</code></li>
   <li><code>unknown</code> → posture set by <strong>resource recoverability</strong> (precious → <span class="deny">deny</span>, rebuild → <span class="confirm">confirm</span>, snapshot → may <span class="allow">allow</span>), narrowed by <code>defaults.unknown</code></li>
-  <li><strong>mode reinterprets confirm:</strong> interactive → prompt human; unattended → <span class="deny">deny</span> unless step 2 preauthorized it</li>
+  <li><strong>mode reinterprets confirm:</strong> interactive → pending-approval token (§8); unattended → <span class="deny">deny</span> unless step 2 preauthorized it</li>
 </ol>
 <p>One catalog serves both worlds, and <strong>nothing dangerous ever runs silently headless.</strong></p>
 
-<!-- 11 -->
-<h2 id="decisions"><span class="n">11</span>Open decisions &amp; gotchas checklist</h2>
-<p class="lede">The things to settle. Bring answers back to work.</p>
+<div class="callout">
+  <h4>Prior art — steal, don't adopt</h4>
+  <strong>labgrid</strong> is the closest known relative: coordinator (≈ broker), exporters, drivers,
+  "places" (named, reservable resource bundles), environment config, pytest plugin. Its embedded-Linux
+  center of gravity (serial consoles, bootloaders, power switching) and world-owning coordinator don't
+  fit — steal the env-config shape, the driver/resource split, the pytest-fixture pattern, and the
+  "places" vocabulary; reservation stays external for us. <strong>Teleport / HashiCorp Boundary</strong>
+  validate the credential-holding, policy-enforcing broker as a product category (useful when pitching
+  the skeptical lead). <strong>Ansible inventory</strong> validates the per-run config shape — align field
+  names where free.
+</div>
+
+<!-- 12 -->
+<h2 id="wire"><span class="n">12</span>The wire surface v1 ★ <span class="tag t-new">drafted 2026-07-04</span></h2>
+<p class="lede">The one JSON operation surface (§5) made concrete. The MCP tools, the script SDK's
+<code>resources</code> handle, and the trusted in-process door are three skins over exactly this — no
+second protocol, no second policy path.</p>
+
+<h3>Transport &amp; envelope</h3>
+<p>RPC over HTTP, not REST: the surface is <em>operations</em>, not CRUD resources.
+<code>POST /v1/ops/&lt;op-name&gt;</code>, one JSON object in, one out. Even localhost calls carry a
+<strong>per-run bearer token</strong> minted by the wrapper at launch — "who may call the broker" stays
+explicit, and the shape survives a hosted future unchanged. <code>/v1/</code> from day one: costs
+nothing, saves a migration.</p>
+<pre><code>POST /v1/ops/command_surface.run          Authorization: Bearer &lt;run-token&gt;
+{
+  "resource": "dut-device-A",      // required on facet ops
+  "session":  null,                // omitted -> the resource's default session
+  "args":     { "name": "restart_interface", "arg_values": { "iface": "eth0" } },
+  "wait_ms":  5000,                // 0 = hand back an op id immediately
+  "step_id":  "3.2",               // evidence tagging — see below
+  "note":     "reset the link from the controller"
+}</code></pre>
+
+<h3>Op vocabulary — keyed by facet, not by driver</h3>
+<p>This is the load-bearing choice: it makes the facet taxonomy and the wire surface <strong>the same
+decision</strong>. A new driver introduces <em>no new wire ops</em> — only a new resource providing
+existing facets. The MCP tool list (one tool per op) is therefore fixed forever; driver-specific knobs
+ride inside <code>args</code>.</p>
+<table>
+  <tr><th>Op</th><th>Facet / area</th><th>Notes</th></tr>
+  <tr><td><code>resources.list</code> · <code>resources.describe</code></td><td>inventory</td><td class="allow">Read-only: what exists, which facets, recoverability, edges. The agent's map.</td></tr>
+  <tr><td><code>session.open</code> · <code>list</code> · <code>close</code></td><td>sessions</td><td>Only needed when a resource requires <em>more than one</em> (iperf client + server).</td></tr>
+  <tr><td><code>shell.run</code></td><td>shell</td><td class="confirm">Exists only where the facet is <code>permissive</code> (§3 posture rule).</td></tr>
+  <tr><td><code>scripts.run</code></td><td>scripts</td><td>Run-only allowlist on device-adjacent hosts.</td></tr>
+  <tr><td><code>command_surface.list</code> · <code>search</code> · <code>describe</code></td><td>command-surface</td><td class="allow">Read-only discovery — never gated (devices, instruments, team CLIs alike).</td></tr>
+  <tr><td><code>command_surface.run</code></td><td>command-surface</td><td class="confirm">The single gated execution path, via the policy engine.</td></tr>
+  <tr><td><code>files.list</code> · <code>files.read</code> · <code>logs.read</code></td><td>files / logs</td><td class="allow">Read-only facets.</td></tr>
+  <tr><td><code>process.list</code> · <code>process.kill</code></td><td>process</td><td>Per-facet policy from the inventory (<code>kill: confirm</code>).</td></tr>
+  <tr><td><code>op.status</code> · <code>output</code> · <code>wait</code> · <code>kill</code></td><td>op lifecycle</td><td>Drive anything that outlived its <code>wait_ms</code>.</td></tr>
+</table>
+
+<h3>Four outcomes, one discriminator — and two rules</h3>
+<pre><code>{ "status": "ok",      "result": { "exit_code": 1, "stdout": "...", "truncated": false } }
+{ "status": "running", "op":     { "id": "op-7f3a" } }               // poll via op.*
+{ "status": "pending-approval",
+  "policy": { "reason": "classified confirm: mutates link state",
+              "token": "apr-91c2", "expires_in_s": 600 } }           // or "denied" — no token
+{ "status": "error",   "error":  { "code": "resource-unreachable", "message": "..." } }</code></pre>
+<div class="callout key">
+  <h4>Failures are results; policy is not an error</h4>
+  A command that exits nonzero is <code>status: ok</code> — the exit code is a <em>result</em> the script
+  asserts on, not a transport problem. And <span class="deny">denied</span> /
+  <span class="confirm">pending-approval</span> are first-class outcomes the agent must react to
+  programmatically (surface the reason, request approval, retry) — bury them in a generic 403 and the
+  whole confirm-token flow gets fragile. <code>error.code</code> is a closed set:
+  <code>bad-request</code>, <code>unknown-op</code>, <code>unknown-resource</code>, <code>unknown-facet</code>,
+  <code>no-such-session</code>, <code>session-dead</code>, <code>resource-unreachable</code>,
+  <code>unauthorized</code>, <code>token-used</code>, <code>token-expired</code>,
+  <code>payload-too-large</code>, <code>internal</code>.
+</div>
+
+<h3>One call shape for fast and slow</h3>
+<p>Every execution op takes <code>wait_ms</code>: finishes in time → <code>ok</code> with the result inline;
+otherwise → <code>running</code> with an op id, driven via <code>op.status/output/wait/kill</code>. No
+separate sync and async ops, so the agent (and the SDK) never special-cases the envelope.</p>
+
+<h3>Ids, retention, pagination</h3>
+<ul>
+  <li><strong>Ids are server-issued opaque strings</strong>, prefixed for debuggability (<code>s-</code>
+  session, <code>op-</code> operation, <code>apr-</code> approval). Scope = the run; the broker is per-run,
+  so the namespace is flat.</li>
+  <li><strong>Op output is a capped ring buffer</strong> (default 4&nbsp;MiB/op; <code>truncated: true</code>
+  once it wraps) — a forgotten <code>iperf</code> must not grow broker memory forever. Ops are retained
+  until the run ends.</li>
+  <li><strong>Output reads are offset-based</strong>: <code>op.output {offset, max_bytes}</code> →
+  <code>{chunk, next_offset, eof, truncated}</code>. The <em>server</em> caps <code>max_bytes</code>
+  (64&nbsp;KiB default) — the real constraint is the agent's context window, so truncation is explicit
+  and server-side, not client courtesy.</li>
+  <li><strong>List/search paginate by opaque cursor</strong>: <code>{filter, cursor, limit}</code> →
+  <code>{items, next_cursor}</code>.</li>
+</ul>
+
+<h3>Sessions: implicit default, explicit when it matters</h3>
+<p>Omit <code>session</code> and the broker lazily opens (and reuses) the resource's default session.
+<code>session.open</code> with a name exists for the genuine multi-session cases. This settles the
+explicit-vs-implicit ergonomics fork (DESIGN.md decision&nbsp;7): implicit with opt-in naming — friendlier
+for the agent and for non-dev script readers alike.</p>
+
+<h3>Approval token = idempotency key</h3>
+<p>The retry-after-approval flow means the same call is sent twice — so make that safe by construction.
+The <code>pending-approval</code> token is <strong>bound to a hash of (op, resource, args)</strong>. The
+retry carries <code>approval_token</code>; the broker verifies the hash matches, executes <strong>once</strong>,
+and burns the token. A replay gets <code>token-used</code>; an <em>edited</em> command can't ride a stale
+approval. One approval can never yield two executions.</p>
+<pre><code>agent  → command_surface.run { resource: dut-device-A, name: restart_interface }
+broker ← { status: pending-approval, policy: { token: apr-91c2, reason: ... } }
+human  $ approve apr-91c2                        # second terminal (§8)
+agent  → same call + "approval_token": "apr-91c2"
+broker ← { status: ok, result: { ... } }         # executed exactly once</code></pre>
+
+<div class="callout key">
+  <h4><code>step_id</code>: evidence capture is wire-level tagging</h4>
+  Every envelope accepts optional <code>step_id</code> + <code>note</code>. The broker journals every call —
+  op, args, outcome, timestamps, output refs, step tags — so the evidence bundle (§9) is a
+  <em>formatter over the journal</em>, not a separate capture layer. This is the cheapest possible
+  implementation of the killer feature, and it is only cheap because it's in the envelope from day one.
+</div>
+
+<div class="callout">
+  <h4>The trusted door speaks the same interface</h4>
+  The in-process implementation (§8, trusted-mode) returns the same results, handles, and semantics with
+  policy short-circuited to <span class="allow">allow</span> — a script never branches on which door it was
+  launched through. Sequencing note: with the vocabulary keyed by facet, <strong>finalize the facet list
+  first</strong> (§13); the op set falls out of it, and the rest of this section is a day of schema-writing.
+</div>
+
+<!-- 13 -->
+<h2 id="decisions"><span class="n">13</span>Open decisions &amp; gotchas checklist</h2>
+<p class="lede">The things to settle. Bring answers back to work. (Checked = decided 2026-07-03; kept
+here so review can still object.)</p>
 <ul class="checks">
-  <li><strong>run-script door model</strong> (§8): confirm agent-mode = broker client, injected <code>resources</code> handle, access-layer door only outside the sandbox. <span class="tag t-open">the big one</span></li>
-  <li><strong>confirm-in-scripts UX</strong> (§8): interactive prompts human, headless denies-unless-preauthorized. Confirm this is the intended behavior.</li>
-  <li><strong>Deliverable = authored script, recording = audit</strong> (§8): the agent authors a polished, asserted, parameterized script; auto-recording is demoted to provenance. <span class="tag t-new">reframed</span></li>
-  <li><strong>Resource-layer SDK is a product surface</strong>: the injected <code>resources</code> handle is what humans <em>and</em> the agent author real scripts against — ergonomics are now first-class, not incidental.</li>
+  <li class="done"><strong>run-script door model</strong> (§8): agent-mode = broker client, injected <code>resources</code> handle, access-layer door only outside the sandbox. <span class="tag t-dec">decided</span></li>
+  <li class="done"><strong>One operation surface, wire-first</strong> (§5): MCP tools and the script SDK share the JSON wire surface. <span class="tag t-dec">decided</span></li>
+  <li class="done"><strong>Device-adjacent shell posture</strong> (§3, §11): no raw shell on hosts with a precious edge; <code>devctl</code> becomes a cataloged command surface. <span class="tag t-dec">decided</span></li>
+  <li class="done"><strong>Confirm mechanism v1</strong> (§8): pending-approval token + out-of-band <code>approve</code>; initial posture confirm-everything. <span class="tag t-dec">decided — validate in real sessions</span></li>
+  <li class="done"><strong>Reservation external</strong> (§10): JIRA/Confluence stays; <code>reservation:</code> is provenance only; per-run broker suffices. <span class="tag t-dec">decided</span></li>
+  <li class="done"><strong>Wire surface v1</strong> (§12): facet-keyed op vocabulary, one envelope, four-outcome responses, approval token = idempotency key, <code>step_id</code> in the envelope. <span class="tag t-dec">drafted 2026-07-04 — review §12</span></li>
+  <li><strong>Facet taxonomy</strong> (§11): the closed set of facet types and how a driver declares which it provides. React to the v2 inventory example. <strong>Now also fixes the wire op vocabulary</strong> (§12) — settle this first.</li>
+  <li><strong>Evidence bundle format</strong> (§9): report structure, how step IDs are declared, what counts as evidence (stdout, log excerpts, artifact builds, timestamps).</li>
+  <li><strong>pytest as the deterministic container</strong> (§9): validate fixture-injected <code>resources</code>/<code>evidence</code> with non-dev testers before committing.</li>
+  <li><strong>Rollback as an operation</strong>: is the hypervisor a resource kind with a <code>snapshot</code>/<code>restore</code> driver, or does recovery stay manual? The recoverability dial assumes recovery happens.</li>
   <li><strong>Naming</strong>: inventory vs. run-config — pick one.</li>
   <li><strong>Keyring persistence</strong>: user/persistent keyring (<code>@u</code>), not session.</li>
-  <li><strong>Default posture for <code>unknown</code></strong>: <code>confirm</code> (current straw-man) vs. <code>deny</code>. Depends on classifier calibration + device recoverability.</li>
-  <li><strong>Classifier confidence threshold</strong>: the number below which a verdict degrades to <code>unknown</code>. Needs your model's calibration.</li>
+  <li><strong>Default posture for <code>unknown</code></strong> once the catalog matures: <code>confirm</code> vs. <code>deny</code>. (Day one is confirm-everything regardless.)</li>
+  <li><strong>Classifier confidence threshold</strong>: the number below which a verdict degrades to <code>unknown</code>. Needs the model's calibration.</li>
   <li><strong>Catalog keyed by profile+version</strong>, not per physical device — assumes same model/firmware ⇒ same command set. True?</li>
-  <li><strong>Host ops vs. device ops</strong>: Windows/CentOS gated by a hand-written method allowlist; only <code>device_run_command</code> is catalog/policy-gated. Enough, or extend policy to host ops?</li>
   <li><strong>Sessions explicit vs. implicit</strong>: agent opens/names sessions, vs. auto-session-per-host with naming only when &gt;1. Ergonomics call.</li>
-  <li><strong>Recoverability as the primary dial</strong> (§10): capture recoverability per resource (a config field), and fix the posture each tier maps to. <span class="tag t-new">elevated</span></li>
-  <li><strong>Driver registry</strong> (§10): the `kind` → driver registry shape, and which kinds to add first beyond the presenting set (test equipment / SCPI is the obvious next). <span class="tag t-new">new</span></li>
   <li><strong>bubblewrap vs nsjail</strong> for the two roles (persistent broker-adjacent wrapper vs. per-run agent confinement).</li>
   <li><strong>Access-layer packaging</strong>: trivially usable standalone on a separate, identically-configured Ubuntu VM where deterministic scripts run.</li>
   <li><strong>Agent-specific limited Windows account</strong> (vs. current admin) as server-side defense-in-depth. Make the case to the team.</li>
+  <li><strong>Catalog/inventory placement vs. the sandbox</strong>: policy inputs the broker reads must live <em>outside</em> the agent-writable project dir, or the agent can edit its own policy.</li>
 </ul>
 
-<!-- 12 -->
-<h2 id="build"><span class="n">12</span>Suggested build order</h2>
+<!-- 14 -->
+<h2 id="build"><span class="n">14</span>Suggested build order — demo-driven</h2>
 <ol>
-  <li><strong>Access layer</strong>: config → credentials → sessions → drivers (<em>windows first</em> — unblocks the specific problem) → ops → catalog.</li>
-  <li><strong>Thin broker</strong> with PolicyEngine + HTTP/JSON, in-process (no sandbox yet).</li>
-  <li><strong>MCP adapter</strong> + <strong>run-script (broker client)</strong>; run Claude Code against it with Bash denied, egress unrestricted (functional first cut).</li>
+  <li><strong>Wire surface + access layer</strong>: define the JSON operation surface (§12), then config → credentials → sessions → drivers (<em>windows + device first</em> — the device CLI is in every procedure) → ops → catalog. <strong>Evidence capture from day one</strong> — it's the demo.</li>
+  <li><strong>Thin broker</strong>: policy engine with confirm-everything device posture + the <code>approve</code> CLI. HTTP/JSON, in-process (no sandbox yet).</li>
+  <li><strong>MCP adapter + agent-mode run-script</strong> — both thin clients of the same surface. Run Claude Code against it with Bash denied, egress unrestricted (functional first cut).</li>
+  <li><strong>Automate one real procedure end-to-end</strong> — the one being run manually right now. Script + evidence report = <strong>the killer demo</strong> (§9).</li>
   <li><strong>Sandbox</strong>: netns for the agent, egress to broker + ghostunnel only. <em>Now the §8 confinement becomes structural.</em></li>
-  <li><strong>Harden</strong>: limited Windows account; catalog curation workflow; trusted-door run-script for CI.</li>
+  <li><strong>Harden &amp; grow</strong>: limited Windows account; <code>devctl</code> catalog + curation workflow; <code>stage-artifacts</code> fetch mode against real CI; trusted-door run-script for CI; pytest plugin polish.</li>
 </ol>
-<p>Steps 1–3 already solve the <em>specific</em> problem (Windows + CentOS + one device) before any
-sandboxing exists. Sandboxing (4–5) is additive, not a prerequisite — <strong>but the agent-mode run-script
-must be a broker client from step 3</strong>, or step 4 can't retroactively close the hole.</p>
+<p>Steps 1–4 already produce the demo before any sandboxing exists. Sandboxing (5) is additive, not a
+prerequisite — <strong>but the agent-mode run-script must be a broker client from step 3</strong>, or step 5
+can't retroactively close the hole.</p>
 
 <div class="foot">
   Straw-man for review · governed by <a class="src" href="../GROUND_TRUTH.md">GROUND_TRUTH.md</a> ·
-  interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a>. React to the shapes and the §11
-  checklist; nothing here is committed.
+  interface shapes in <a class="src" href="DESIGN.md">DESIGN.md</a> (see its drift note) · v2 inventory:
+  <a class="src" href="examples/run-config.example.yaml">run-config.example.yaml</a>. React to the shapes
+  and the §13 checklist; checked items are decided but still open to objection.
 </div>
 
 </div>

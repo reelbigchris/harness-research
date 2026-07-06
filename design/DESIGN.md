@@ -1,6 +1,24 @@
 # Design straw-man — access layer, config, and catalog
 
 Status: **straw-man for review.** Concrete enough to react to; not committed.
+
+> **Drift note (2026-07-03):** decisions logged in `GROUND_TRUTH.md` §15 under
+> 2026-07-03 supersede parts of this straw-man; the sketches below have not yet
+> been reworked to match. Specifically: **one wire-first operation surface**
+> shared by the MCP tools and the script SDK (§4.4 — the Pythonic interfaces
+> here become clients of it); **topology + facets** on `ResourceConfig`
+> (`hosted_on`, per-facet policy — see the v2 run-config example); **no raw
+> shell on device-adjacent hosts** (`WindowsDriver` loses arbitrary-shell ops
+> when the host has a precious edge; `devctl` becomes a cataloged
+> `CommandSurfaceDriver`); and `reservation:` / `artifacts:` sections in the
+> run config.
+>
+> **2026-07-04:** the wire surface is now drafted in `spec.html` §12 with a
+> **facet-keyed** op vocabulary (`shell.run`, `command_surface.run`, …). That
+> supersedes the per-driver MCP tool table in §4 below (`win_run_script`,
+> `centos_run`, …) and the driver-method shapes in §2 — drivers become facet
+> *providers* behind fixed wire ops, and the ergonomics fork in §5 item 7 is
+> settled (implicit default session, opt-in naming).
 Governed by [`../GROUND_TRUTH.md`](../GROUND_TRUTH.md). Companion files:
 - [`examples/run-config.example.yaml`](examples/run-config.example.yaml)
 - [`catalogs/acme-model-x.catalog.example.yaml`](catalogs/acme-model-x.catalog.example.yaml)

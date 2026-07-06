@@ -1,64 +1,118 @@
-# Per-run configuration — STRAW-MAN example.
-# Declares the resource set for ONE run. A tester picks/edits one of these;
-# the wrapper reads it, prompts for the referenced credentials, starts the
-# broker, and launches the agent pointed at this config.
+# Per-run configuration ("inventory") — STRAW-MAN v2.
+# Declares the resource set + logistics for ONE run. A tester picks/edits one;
+# the wrapper reads it, prompts for the referenced credentials, runs preflight
+# (auth probes + artifacts), starts the broker, and launches the agent.
+#
+# v2 adds (decisions of 2026-07-03, GROUND_TRUTH §15):
+#   - reservation:  external reservation reference — provenance, NOT a lock
+#   - artifacts:    tooling staged from CI (fetch) or asserted present (expect)
+#   - topology:     hosted_on / reachable_via edges between resources
+#   - facets:       a resource is a bundle of typed interfaces; policy is
+#                   per-facet, and a shell facet is bounded by the resource's
+#                   EDGES, not just its own recoverability (harm-through rule)
 #
 # Secrets NEVER appear here. `credential_ref` is a key into the keyring.
 
 run:
-  id: run-2026-07-01-alpha          # optional; generated if omitted
+  id: run-2026-07-03-alpha          # optional; generated if omitted
   mode: interactive                 # interactive | unattended
+  reservation:                      # resources are reserved through the EXISTING
+    ref: LAB-1234                   # process (JIRA/Confluence). This is recorded
+    note: win-dut-1 + dut-device-A through Friday   # into the evidence bundle.
   defaults:
     max_sessions_per_host: 4
 
-hosts:
-  # ── Windows Server 2012 R2 device-under-test controller ──────────────
-  - name: win-dut-1
-    kind: windows                   # resolved against the driver registry
-    address: 10.0.12.34
-    transport: winrm                # pywinrm / evil-winrm-py style
-    port: 5985
-    credential_ref: win-dut-1       # -> keyring, NOT the secret
-    recoverability: snapshot        # capability dial: snapshot|rebuild|precious
-                                    # snapshot -> lean permissive (roll back on error)
-    options:
-      script_dir: 'C:\agent\scripts'
-      allowed_scripts:              # allowlist: only these may be run
-        - collect_telemetry.py
-        - reset_link.py
-      exe:                          # the team-built CLI
-        name: devctl
-        path: 'C:\team\bin\devctl.exe'
+# ── Logistics: tooling that must be in place BEFORE the run ──────────────
+# fetch  = pull from CI and place it — documents exactly which build was tested.
+# expect = assert already present at this version; FAIL PREFLIGHT if not
+#          (the ad-hoc dev mode). Both record provenance into the evidence bundle.
+artifacts:
+  - name: devctl
+    dest: { resource: win-dut-1, path: 'C:\team\bin' }
+    mode: fetch
+    source: { ci: https://ci.example/job/devctl, build: "1.4.2+9871" }
+  - name: telemetry-scripts
+    dest: { resource: win-dut-1, path: 'C:\agent\scripts' }
+    mode: expect                    # staged by hand earlier; verify + record
+    source: { version: "2026-06-30" }
 
-  # ── CentOS 7 network-utility host ────────────────────────────────────
+resources:
+  # ── Windows Server 2012 R2 — DEVICE-ADJACENT controller ────────────────
+  # Its purpose is talking to the precious device, so snapshot-recoverability
+  # alone does NOT earn it a permissive shell (harm-through vs. harm-to).
+  # No raw shell facet; instead: allowlisted scripts, devctl as a CATALOGED
+  # command surface, and read-only facets.
+  - name: win-dut-1
+    kind: windows
+    address: 10.0.12.34
+    transport: winrm
+    port: 5985
+    credential_ref: win-dut-1
+    recoverability: snapshot
+    facets:
+      shell: none                   # device-adjacent -> no arbitrary PS/cmd
+      scripts:                      # run-only allowlist
+        dir: 'C:\agent\scripts'
+        allowed: [collect_telemetry.py, reset_link.py]
+      command_surface:              # the team CLI is itself a command surface —
+        exe: 'C:\team\bin\devctl.exe'   # finite subcommands, classified like
+        catalog: { profile: devctl, version: "1.4" }   # device commands
+      files:
+        read_only: true
+        roots: ['C:\team\logs', 'C:\agent']
+      process: { list: allow, kill: confirm }
+
+  # ── CentOS 7 traffic generator — NO edge to a precious resource ─────────
+  # snapshot + no precious edges -> the genuinely permissive-shell case.
   - name: perf-centos-1
     kind: centos
     address: 10.0.12.50
     transport: ssh
     port: 22
     credential_ref: perf-centos-1
-    recoverability: snapshot        # recoverable VM -> permissive
+    recoverability: snapshot
+    facets:
+      shell: permissive
 
-  # ── A hardware device with a command interface (a "command surface" —
-  #    same shape as a SCPI/VISA test instrument) ───────────────────────
+  # ── The device itself — direct command interface ────────────────────────
+  # Appears in EVERY test procedure and all development (core v1).
   - name: dut-device-A
     kind: device
-    recoverability: precious        # irreplaceable -> curated catalog only, default-deny
     address: 10.0.12.100
     transport: device-cli           # however the command interface is reached
     credential_ref: dut-device-A
+    recoverability: precious        # curated catalog, default-deny on unknown
+    reachable_via: [win-dut-1]      # topology edge: also reachable THROUGH the
+                                    # Windows VM — this edge is why win-dut-1's
+                                    # shell facet is closed.
     catalog:
       profile: acme-model-x         # which catalog/profile governs this device
       version: "3.2"
       # Per-run policy overrides (precedence: these beat the catalog).
       # Especially important for `mode: unattended`, where `confirm` -> deny
-      # unless the command is preauthorized here.
-      preauthorize:                 # `confirm` becomes `allow` for these
-        - restart_interface
-      deny_extra:                   # force-deny on top of the catalog
-        - factory_reset
+      # unless preauthorized here.
+      preauthorize: [restart_interface]   # confirm -> allow for these
+      deny_extra: [factory_reset]         # force-deny on top of the catalog
 
-# Where to load device catalogs from (files today; a service later).
+  # ── An application hosted ON a VM — the composite-resource case ─────────
+  # The resource is the SOFTWARE; the OS underneath is whichever host it is
+  # hosted_on (Windows or Linux — the difference lives in the HOST's driver).
+  # Its facets bind through the host's facets.
+  - name: dut-manager
+    kind: managed-app
+    hosted_on: win-dut-1            # topology edge: no address of its own
+    facets:
+      process:
+        match: DutManager.exe
+        status: allow
+        start: confirm
+        stop: confirm
+      config_files: { root: 'C:\DutManager\conf', read: allow, edit: confirm }
+      logs: { root: 'C:\DutManager\logs', read: allow }
+
+# Where to load command catalogs from (files today; a service later).
 catalog_sources:
   - profile: acme-model-x
     path: ../catalogs/acme-model-x.catalog.example.yaml
+  # - profile: devctl                     # team-CLI command surface catalog
+  #   path: ../catalogs/devctl.catalog.example.yaml
